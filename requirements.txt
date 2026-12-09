@@ -1,0 +1,4 @@
+# ZeroHub dependencies (plan spec)
+PySide6>=6.6,<7.0
+psutil>=5.9
+pywin32>=306; platform_system=="Windows"  # Optional: AFK via ctypes instead of pywin32 preferred per plan, but keeping for compatibility
