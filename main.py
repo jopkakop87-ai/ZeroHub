@@ -124,20 +124,22 @@ def main() -> int:
     window = MainWindow()
     window.show()
 
-    # Handle clean shutdown on application exit
+    # Handle clean shut     down on application exit
     def cleanup():
         logger.info("Shutting down...")
-        try:
-            db.close_database()
-            logger.info("Database connection closed.")
-        except Exception as e:
-            logger.error(f"Error closing database: {e}")
-
+        # Stop the tracker FIRST so it can flush pending_seconds and close open
+        # sessions before the database connection is torn down.
         try:
             tracker.stop()
             logger.info("Tracker stopped.")
         except Exception as e:
             logger.error(f"Error stopping tracker: {e}")
+
+        try:
+            db.close_database()
+            logger.info("Database connection closed.")
+        except Exception as e:
+            logger.error(f"Error closing database: {e}")
 
     QCoreApplication.instance().aboutToQuit.connect(cleanup)  # type: ignore[attr-defined]
 

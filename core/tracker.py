@@ -4,7 +4,6 @@ import ctypes
 import logging
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -37,8 +36,8 @@ class ProcessTracker(QObject):
         self._last_input_time_ms: int = 0
         self._afk_threshold_sec: float = 5.0 * 60.0  # default 5 minutes
 
-        # Current tracking state per game_id -> session info
-        self._active_sessions: dict[int, dict] = {}  # {game_id: {"pid": int, "start_time": str}}
+        # Current tracking state per game_id -> {"pid": int, "session_id": int, "session_seconds": float}
+        self._active_sessions: dict[int, dict] = {}
 
         self.logger = logging.getLogger(__name__)
 
@@ -133,37 +132,42 @@ class ProcessTracker(QObject):
         if existing:
             self.logger.warning(f"Closing stale session for game {game_id}, PID changed")
             old_session = db.get_active_session(game_id)
-            if old_session:
+            if old_session and old_session["id"] != existing.get("session_id"):
+                db.update_session_active_time(old_session["id"], existing.get("session_seconds", 0.0))
                 db.end_session(old_session["id"], 0.0)
 
-        # Create new session
-        start_time_iso = datetime.now(timezone.utc).isoformat()
+        # Create new session with explicit local start time and end_time = NULL.
         session_id = db.create_session(game_id)
 
         self._active_sessions[game_id] = {
             "pid": pid,
             "session_id": session_id,
-            "start_time": start_time_iso,
+            "session_seconds": 0.0,
         }
 
         self.session_started.emit(game_id)
         self.logger.info(f"Started tracking game {game_id} (PID: {pid})")
 
-    def _update_session_active_time(self, game_id: int, seconds_delta: float) -> None:
-        """Add active time to current session if user is NOT AFK."""
+    def _update_session_active_time(self, game_id: int, elapsed: float) -> None:
+        """Accumulate real elapsed time for the current session if user is NOT AFK.
+
+        Writes the exact accumulated seconds to the DB on every call and emits
+        only what is actually stored in SQLite — UI and DB never diverge.
+        """
         from core.database import get_database
 
         db = get_database()
         session_info = self._active_sessions.get(game_id)
 
-        if not session_info or seconds_delta <= 0:
+        if not session_info or elapsed <= 0:
             return
 
         # Only count if user is actively using input
         if self._is_afk():
             return  # Don't increment during AFK
 
-        db.update_session_active_time(session_info["session_id"], seconds_delta)
+        session_info["session_seconds"] += float(elapsed)
+        db.update_session_active_time(session_info["session_id"], int(session_info["session_seconds"]))
 
         total = db.get_total_playtime_for_game(game_id)
         self.session_updated.emit(game_id, total)
@@ -178,27 +182,37 @@ class ProcessTracker(QObject):
         if not session_info:
             return
 
-        # Get total active seconds for this session so far
-        # (We don't track per-session deltas in memory; rely on DB sum up to now)
+        # Persist the exact accumulated seconds, then close the session.
+        db.update_session_active_time(session_info["session_id"], int(session_info["session_seconds"]))
         current_total = db.get_total_playtime_for_game(game_id)
-
-        end_time_iso = datetime.now(timezone.utc).isoformat()
-        db.end_session(session_info["session_id"], 0.0)  # active_seconds already updated incrementally
+        db.end_session(session_info["session_id"], 0.0)
 
         del self._active_sessions[game_id]
 
         self.session_ended.emit(game_id, current_total)
         self.logger.info(f"Ended session for game {game_id}, total: {current_total:.1f}s")
 
+    def _recover_stale_sessions(self) -> None:
+        """Close sessions left open by a previous run so their time counts in stats."""
+        try:
+            from core.database import get_database
+
+            db = get_database()
+            closed = db.close_stale_sessions()
+            if closed > 0:
+                self.logger.info(f"Recovered {closed} stale session(s) from previous runs")
+        except Exception as e:
+            self.logger.error(f"Failed to recover stale sessions: {e}")
+
     def _monitor_loop(self) -> None:
         """Main monitoring loop — runs in background thread."""
         self._init_windows_api()
-        
-        last_check_time = time.time()
+
+        last_check_time = time.monotonic()
 
         while self._running:
             try:
-                current_time = time.time()
+                current_time = time.monotonic()
                 elapsed_seconds = current_time - last_check_time
                 last_check_time = current_time
                 
@@ -238,11 +252,11 @@ class ProcessTracker(QObject):
                         self._track_game_session(game_id, pid)
 
                 # Update active time for all tracked games (only if not AFK)
-                if len(matched_games) > 0 and not self._is_afk():
-                    # Add actual elapsed time since last check
-                    self.logger.debug(f"Adding {elapsed_seconds:.2f} seconds to sessions")
+                if len(matched_games) > 0:
+                    # Cap elapsed at 10s to protect against clock jumps / long stalls.
+                    clamped = min(elapsed_seconds, 10.0)
                     for game_id in matched_games.keys():
-                        self._update_session_active_time(game_id, elapsed_seconds)
+                        self._update_session_active_time(game_id, clamped)
 
                 # Handle ended processes (game closed)
                 for game_id in list(self._active_sessions.keys()):
@@ -264,27 +278,43 @@ class ProcessTracker(QObject):
         self._afk_threshold_sec = afk_threshold_min * 60.0
         self._running = True
 
+        # Close sessions left open by a previous run so their time is preserved.
+        self._recover_stale_sessions()
+
         # Use a simple threading.Thread instead of QThread to avoid lifecycle issues
         import threading
         self._thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
-        """Stop the background tracker thread."""
+        """Stop the background tracker thread and persist all session time."""
         if not self._running:
             return
 
         self._running = False
 
         # Wait for monitor loop to finish (it checks _running every ~2s)
-        import time
         timeout = 3.0  # seconds
-        start_time = time.time()
-        while self._thread.is_alive() and (time.time() - start_time < timeout):
+        start_time = time.monotonic()
+        while self._thread.is_alive() and (time.monotonic() - start_time < timeout):
             time.sleep(0.1)
 
         if self._thread.is_alive():
             self.logger.warning("Tracker thread did not stop gracefully within timeout")
+
+        # Flush pending seconds and close any still-open sessions so no time is lost.
+        for game_id in list(self._active_sessions.keys()):
+            try:
+                self._end_session(game_id)
+            except Exception as e:
+                self.logger.error(f"Error closing session on stop (game {game_id}): {e}")
+
+        # Recover any other sessions left open (safety net).
+        try:
+            from core.database import get_database
+            get_database().close_stale_sessions()
+        except Exception as e:
+            self.logger.error(f"Final stale-session recovery failed: {e}")
 
 
 # Singleton instance

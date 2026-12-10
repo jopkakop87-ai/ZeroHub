@@ -5,7 +5,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
+    QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QVBoxLayout
 )
 
@@ -23,6 +23,10 @@ TRANSLATIONS = {
         "empty_name": "Profile name cannot be empty.",
         "delete_confirm": "Delete profile '{name}'?\nThe mod files will be removed and rolled back if it was active.",
         "no_selection": "Select a profile first.",
+        "install_zip": "📦 Install from ZIP",
+        "zip_install_ok": "Installed {count} file(s) into profile '{name}'.",
+        "zip_install_empty": "The selected archive is empty.",
+        "zip_install_error": "Could not install the archive: {error}",
     },
     "ru": {
         "title": "Профили модов — {name}",
@@ -36,6 +40,10 @@ TRANSLATIONS = {
         "empty_name": "Название профиля не может быть пустым.",
         "delete_confirm": "Удалить профиль '{name}'?\nФайлы модов будут удалены, а активные файлы откачены.",
         "no_selection": "Сначала выберите профиль.",
+        "install_zip": "📦 Установить из ZIP",
+        "zip_install_ok": "Установлено файлов: {count} в профиль '{name}'.",
+        "zip_install_empty": "Выбранный архив пуст.",
+        "zip_install_error": "Не удалось установить архив: {error}",
     },
 }
 
@@ -82,6 +90,10 @@ class ModProfilesDialog(QDialog):
         self.delete_button = QPushButton(t["delete"])
         self.delete_button.clicked.connect(self._on_delete)
         button_row.addWidget(self.delete_button)
+
+        self.install_zip_button = QPushButton(t["install_zip"])
+        self.install_zip_button.clicked.connect(self._on_install_zip)
+        button_row.addWidget(self.install_zip_button)
 
         layout.addLayout(button_row)
 
@@ -207,6 +219,34 @@ class ModProfilesDialog(QDialog):
             return
 
         self.reload_list()
+
+    def _on_install_zip(self) -> None:
+        t = self._t()
+        pid, name = self._selected_profile()
+        if pid is None or not name:
+            QMessageBox.information(self, t["install_zip"], t["no_selection"])
+            return
+
+        zip_path, _filter = QFileDialog.getOpenFileName(
+            self, t["install_zip"], "", "Archives (*.zip)"
+        )
+        if not zip_path:
+            return
+
+        try:
+            count = self.mod_manager.install_zip_to_profile(self.game_id, pid, zip_path)
+        except Exception as e:
+            QMessageBox.warning(
+                self, t["install_zip"], t["zip_install_error"].format(error=e)
+            )
+            return
+
+        if count == 0:
+            QMessageBox.information(self, t["install_zip"], t["zip_install_empty"])
+        else:
+            QMessageBox.information(
+                self, t["install_zip"], t["zip_install_ok"].format(count=count, name=name)
+            )
 
     def _on_apply(self) -> None:
         item = self.profile_list.currentItem()

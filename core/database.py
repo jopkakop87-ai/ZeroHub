@@ -2,7 +2,7 @@
 
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -58,6 +58,11 @@ class Database:
                     ("schema_version", "2"),
                 )
                 conn.commit()
+
+            # Force-close any sessions left open by a previous run so their time is preserved.
+            now_iso = datetime.now().isoformat()
+            cursor.execute("UPDATE sessions SET end_time = ? WHERE end_time IS NULL;", (now_iso,))
+            conn.commit()
 
     def _create_tables_v1(self, cursor: sqlite3.Cursor) -> None:
         """Create initial schema (version 1)."""
@@ -179,8 +184,16 @@ class Database:
     def close(self) -> None:
         with self._lock:
             if self._conn is not None:
-                self._conn.close()
-                self._conn = None
+                try:
+                    # Flush everything (including WAL) to zerohub.db before closing,
+                    # so no playtime is ever lost from the .db-wal sidecar file.
+                    self._conn.commit()
+                    self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                except Exception:
+                    pass
+                finally:
+                    self._conn.close()
+                    self._conn = None
 
     # --- Game CRUD ---
 
@@ -197,7 +210,7 @@ class Database:
         with self._lock:
             conn = self._get_connection()
             cursor = conn.cursor()
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now().isoformat()
 
             try:
                 cursor.execute(
@@ -304,9 +317,9 @@ class Database:
         with self._lock:
             conn = self._get_connection()
             cursor = conn.cursor()
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now().isoformat()  # local time — not SQLite CURRENT_TIMESTAMP (UTC)
             cursor.execute(
-                "INSERT INTO sessions (game_id, start_time) VALUES (?, ?);",
+                "INSERT INTO sessions (game_id, start_time, end_time) VALUES (?, ?, NULL);",
                 (game_id, now_iso),
             )
             conn.commit()
@@ -316,27 +329,27 @@ class Database:
         with self._lock:
             conn = self._get_connection()
             cursor = conn.cursor()
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now().isoformat()
+            # Add delta instead of overwriting so periodically-flushed time is never reset to 0.
             cursor.execute(
-                "UPDATE sessions SET end_time = ?, active_seconds = ? WHERE id = ?;",
-                (now_iso, active_seconds, session_id),
+                "UPDATE sessions SET end_time = ?, active_seconds = COALESCE(active_seconds, 0) + ? WHERE id = ?;",
+                (now_iso, float(active_seconds), session_id),
             )
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             return cursor.rowcount > 0
 
-    def update_session_active_time(self, session_id: int, seconds_to_add: float) -> bool:
+    def update_session_active_time(self, session_id: int, total_seconds: float) -> bool:
         with self._lock:
             conn = self._get_connection()
             cursor = conn.cursor()
+            # Direct overwrite of the exact accumulated seconds — no increment, no drift.
             cursor.execute(
-                """
-                UPDATE sessions 
-                SET active_seconds = active_seconds + ?
-                WHERE id = ? AND end_time IS NULL;
-                """,
-                (seconds_to_add, session_id),
+                "UPDATE sessions SET active_seconds = ? WHERE id = ?;",
+                (float(total_seconds), session_id),
             )
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             return cursor.rowcount > 0
 
     def get_active_session(self, game_id: int) -> Optional[dict]:
@@ -354,12 +367,31 @@ class Database:
         with self._lock:
             conn = self._get_connection()
             cursor = conn.cursor()
+            # Sum over ALL sessions (ended and still active), never losing seconds.
             cursor.execute(
                 "SELECT COALESCE(SUM(active_seconds), 0) FROM sessions WHERE game_id = ?;",
                 (game_id,),
             )
             row = cursor.fetchone()
             return float(row[0]) if row else 0.0
+
+    def close_stale_sessions(self) -> int:
+        """Close orphaned sessions from previous runs (end_time IS NULL).
+
+        Keeps their already-flushed active_seconds intact — only sets end_time,
+        so accumulated time stays in the game statistics. Returns count closed.
+        """
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            now_iso = datetime.now().isoformat()
+            cursor.execute(
+                "UPDATE sessions SET end_time = ? WHERE end_time IS NULL;",
+                (now_iso,),
+            )
+            closed = cursor.rowcount
+            conn.commit()
+            return closed
 
     def get_last_session_end_time(self, game_id: int) -> Optional[str]:
         with self._lock:

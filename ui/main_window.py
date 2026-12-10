@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal, Slot, QMimeData, QByteArray
+from PySide6.QtCore import Qt, Signal, Slot, QMimeData, QByteArray, QCoreApplication
 from PySide6.QtGui import QAction, QIcon, QFontMetrics, QPixmap, QFont
 from PySide6.QtWidgets import (
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QApplication,
@@ -399,7 +399,17 @@ class MainWindow(QMainWindow):
         status_label_widget = QLabel(f"Запущено игр: {len(self._game_cards)}")
         # Add a non-interactive widget to show game count in context menu (optional)
         exit_action = QAction(t.get("tray_exit", "🚪 Exit"))
-        exit_action.triggered.connect(lambda: QApplication.quit())
+
+        def _quit_app():
+            # Persist playtime before quitting: flush + close the active session.
+            if getattr(self, "tracker", None):
+                try:
+                    self.tracker.stop()
+                except Exception as e:
+                    print(f"Error stopping tracker on exit: {e}")
+            QApplication.quit()
+
+        exit_action.triggered.connect(_quit_app)
         context_menu.addAction(exit_action)
 
         self._tray_open_action = open_action
@@ -461,13 +471,25 @@ class MainWindow(QMainWindow):
         def on_session_ended(game_id: int, final_total: float):
             card = self._game_cards.get(game_id)
             if card:
-                card.update_stats(final_total, None)
+                last_played_iso = self.db.get_last_session_end_time(game_id)
+                card.update_stats(final_total, last_played_iso)
             if hasattr(self, "discord_rpc"):
                 self.discord_rpc.clear_presence()
 
         tracker.session_started.connect(on_session_started)
         tracker.session_updated.connect(on_session_updated)
         tracker.session_ended.connect(on_session_ended)
+
+        # Force-save session time on any quit path (window close, tray exit, app shutdown).
+        QCoreApplication.instance().aboutToQuit.connect(self._on_about_to_quit)  # type: ignore[attr-defined]
+
+    def _on_about_to_quit(self) -> None:
+        """Ensure tracker is stopped and current session saved before the app exits."""
+        if getattr(self, "tracker", None):
+            try:
+                self.tracker.stop()
+            except Exception as e:
+                print(f"Error stopping tracker on quit: {e}")
 
     def refresh_games_list(self) -> None:
         """Reload all games from DB and rebuild the grid with fixed-size cards."""

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QFontMetrics, QImage
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QFontMetrics, QImage, QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget, QSizePolicy
 )
@@ -245,15 +245,50 @@ class GameCard(QFrame):
                 y = (scaled_pixmap.height() - 180) // 2
                 scaled_pixmap = scaled_pixmap.copy(x, y, 220, 180)
             else:
-                # No custom cover: trim transparent padding, then scale exe icon to 72x72
-                trimmed_pixmap = self._trim_transparent(pixmap)
-                scaled_pixmap = trimmed_pixmap.scaled(
-                    72, 72,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            
+                # No custom cover: build an "ambience" card — soft blurred icon-colored
+                # background (220x180) with a sharp 88x88 icon centered on top.
+                scaled_pixmap = self._build_ambience_icon(pixmap)
+
             self.icon_label.setPixmap(scaled_pixmap)
+
+    def _build_ambience_icon(self, pixmap: QPixmap) -> QPixmap:
+        """Compose a blurred ambient background from the icon colors + sharp icon overlay."""
+        canvas = QPixmap(220, 180)
+        canvas.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(canvas)
+        try:
+            # Blurred backdrop: downscale to 16x16 then stretch smoothly back up,
+            # which averages icon colors into a soft ambient gradient.
+            blurred = pixmap.scaled(
+                16, 16,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            painter.drawPixmap(0, 0, 220, 180, blurred)
+
+            # Dark overlay to keep the sharp icon readable on top.
+            painter.fillRect(0, 0, 220, 180, QColor(15, 18, 30, 140))
+        finally:
+            painter.end()
+
+        # Sharp foreground icon: trim transparent padding, fit into 88x88, center it.
+        trimmed = self._trim_transparent(pixmap)
+        sharp = trimmed.scaled(
+            88, 88,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        x = (220 - sharp.width()) // 2
+        y = (180 - sharp.height()) // 2
+
+        painter = QPainter(canvas)
+        try:
+            painter.drawPixmap(x, y, sharp)
+        finally:
+            painter.end()
+
+        return canvas
 
     def _trim_transparent(self, pixmap: QPixmap, alpha_threshold: int = 10) -> QPixmap:
         """Trim empty transparent borders from a pixmap.
