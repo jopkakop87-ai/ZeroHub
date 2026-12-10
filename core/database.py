@@ -50,6 +50,15 @@ class Database:
                 )
                 conn.commit()
 
+            if current_version < 2:
+                self._create_tables_v2(cursor)
+                conn.commit()
+                cursor.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                    ("schema_version", "2"),
+                )
+                conn.commit()
+
     def _create_tables_v1(self, cursor: sqlite3.Cursor) -> None:
         """Create initial schema (version 1)."""
         # Games table
@@ -98,6 +107,74 @@ class Database:
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
             default_settings,
         )
+
+    def _create_tables_v2(self, cursor: sqlite3.Cursor) -> None:
+        """Create mod profiles schema (version 2)."""
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS mod_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                is_active INTEGER DEFAULT 0,
+                FOREIGN KEY(game_id) REFERENCES games(id) ON DELETE CASCADE
+            );
+        """)
+
+    # --- Mod profiles ---
+
+    def get_mod_profiles(self, game_id: int) -> list[dict]:
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM mod_profiles WHERE game_id = ? ORDER BY name COLLATE NOCASE;",
+                (game_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def add_mod_profile(self, game_id: int, name: str) -> int:
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO mod_profiles (game_id, name) VALUES (?, ?);",
+                (game_id, name),
+            )
+            conn.commit()
+            return cursor.lastrowid or 0
+
+    def delete_mod_profile(self, profile_id: int) -> None:
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM mod_profiles WHERE id = ?;", (profile_id,))
+            conn.commit()
+
+    def set_active_mod_profile(self, game_id: int, profile_id: int | None) -> None:
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE mod_profiles SET is_active = 0 WHERE game_id = ?;",
+                (game_id,),
+            )
+            if profile_id is not None:
+                cursor.execute(
+                    "UPDATE mod_profiles SET is_active = 1 WHERE id = ? AND game_id = ?;",
+                    (profile_id, game_id),
+                )
+            conn.commit()
+
+    def get_active_mod_profile(self, game_id: int) -> Optional[dict]:
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM mod_profiles WHERE game_id = ? AND is_active = 1;",
+                (game_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     def close(self) -> None:
         with self._lock:

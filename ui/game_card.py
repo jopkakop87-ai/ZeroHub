@@ -19,10 +19,12 @@ class GameCard(QFrame):
     clicked = Signal(int)  # game_id — emitted when user clicks "Play" or opens context menu actions
     deleted = Signal(int)  # game_id — emitted after successful deletion so main window can refresh grid
     edit_requested = Signal(int)  # game_id — emitted when user clicks "Edit" in context menu
+    mod_profiles_requested = Signal(int)  # game_id — emitted when user opens mod profiles dialog
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
 
+        self.mod_profile_label = QLabel("")
         self.game_id: int = -1
         self.game_name: str = ""
         self.exe_path: str = ""
@@ -118,6 +120,11 @@ class GameCard(QFrame):
         warning_layout.addStretch()
         
         bottom_layout.addLayout(time_row)
+
+        # Active mod profile badge (hidden unless a profile is active)
+        self.mod_profile_label.setVisible(False)
+        self.mod_profile_label.setStyleSheet("font-size: 11px; color: #9ece6a;")
+        bottom_layout.addWidget(self.mod_profile_label)
 
         # Last played date (optional — hidden if None)
         self.last_played_label.setVisible(False)
@@ -326,6 +333,14 @@ class GameCard(QFrame):
         if not enabled:
             self.play_button.setText(self._t()["no_access"])
 
+    def set_active_mod_profile(self, profile_name: str | None) -> None:
+        """Show or hide the active mod profile badge on the card."""
+        if profile_name:
+            self.mod_profile_label.setText(f"🧩 {profile_name}")
+            self.mod_profile_label.setVisible(True)
+        else:
+            self.mod_profile_label.setVisible(False)
+
     def _on_play_clicked(self) -> None:
         """Handle play button click — emit signal for main window to handle launch logic."""
         self.clicked.emit(self.game_id)
@@ -351,6 +366,11 @@ class GameCard(QFrame):
         
         # Delete action — call main window handler to remove from DB + refresh grid
         delete_action = menu.addAction(self._t()["delete_action"], self._on_delete_clicked)
+
+        # Mod profiles action — emit signal so main window opens the dialog
+        t = self._t()
+        mod_profiles_label = t.get("mod_profiles_action", "🧩 Mod Profiles")
+        menu.addAction(mod_profiles_label, lambda: self.mod_profiles_requested.emit(self.game_id))
         
         # Show menu at mouse position (relative to card widget, not screen coords)
         from PySide6.QtCore import QPoint

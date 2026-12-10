@@ -49,6 +49,7 @@ TRANSLATIONS = {
         "auto_backup": "Автоматически создавать бэкап перед запуском",
         "tracking_group": "Отслеживание",
         "track_processes": "Отслеживать запущенные процессы",
+        "discord_rpc_label": "Discord Rich Presence",
         "save_button": "Сохранить",
         "cancel_button": "Отмена",
         "never_played": "Никогда",
@@ -75,6 +76,7 @@ TRANSLATIONS = {
         "critical_error": "Произошла ошибка при удалении игры:\n{error}\n\nПопробуйте перезапустить ZeroHub.",
         "edit_action": "✏️ Редактировать",
         "delete_action": "🗑 Удалить",
+        "mod_profiles_action": "🧩 Профили модов",
         "minutes_suffix": " минут",
     },
     "en": {
@@ -101,6 +103,7 @@ TRANSLATIONS = {
         "auto_backup": "Automatically create backup before launch",
         "tracking_group": "Tracking",
         "track_processes": "Track running processes",
+        "discord_rpc_label": "Discord Rich Presence",
         "save_button": "Save",
         "cancel_button": "Cancel",
         "never_played": "Never",
@@ -127,6 +130,7 @@ TRANSLATIONS = {
         "critical_error": "An error occurred while deleting the game:\n{error}\n\nTry restarting ZeroHub.",
         "edit_action": "✏️ Edit",
         "delete_action": "🗑 Delete",
+        "mod_profiles_action": "🧩 Mod Profiles",
         "minutes_suffix": " minutes",
     }
 }
@@ -199,6 +203,11 @@ class MainWindow(QMainWindow):
 
         self.logger = logging.getLogger(__name__)
         self._game_cards: dict[int, "GameCard"] = {}  # game_id -> widget
+
+        from core.database import get_database
+        from core.mod_manager import ModManager
+        self.db = get_database()
+        self.mod_manager = ModManager(self.db, "data")
         
         # Language support — load from DB on startup
         try:
@@ -254,6 +263,15 @@ class MainWindow(QMainWindow):
             self.tracker = get_tracker()
         except RuntimeError:
             self.tracker = None
+
+        # Discord Rich Presence manager (enabled by default via "discord_rpc" setting)
+        from core.discord_rpc import DiscordRPCManager
+        try:
+            discord_client_id = self.db.get_setting("discord_client_id", "")
+        except Exception:
+            discord_client_id = ""
+        self.discord_enabled = self.db.get_setting("discord_rpc", "1") == "1"
+        self.discord_rpc = DiscordRPCManager(client_id=discord_client_id or None)
 
         self.setup_system_tray()
         self._connect_signals()
@@ -401,6 +419,10 @@ class MainWindow(QMainWindow):
         """Override window closing to minimize to tray instead of quitting."""
         from PySide6.QtWidgets import QApplication
         
+        # Close Discord RPC connection when the app closes (safe if never connected)
+        if hasattr(self, "discord_rpc"):
+            self.discord_rpc.close()
+
         if self.minimumSize().height() > 0 and hasattr(self, 'tray_icon'):
             # Minimize to system tray instead of exit (per spec requirement)
             event.ignore()
@@ -423,6 +445,10 @@ class MainWindow(QMainWindow):
         @Slot(int)
         def on_session_started(game_id: int):
             self.refresh_games_list()
+            if self.discord_enabled and hasattr(self, "discord_rpc"):
+                game = self.db.get_game_by_id(game_id)
+                if game:
+                    self.discord_rpc.update_presence(game["name"])
 
         @Slot(int, float)
         def on_session_updated(game_id: int, total_seconds: float):
@@ -436,6 +462,8 @@ class MainWindow(QMainWindow):
             card = self._game_cards.get(game_id)
             if card:
                 card.update_stats(final_total, None)
+            if hasattr(self, "discord_rpc"):
+                self.discord_rpc.clear_presence()
 
         tracker.session_started.connect(on_session_started)
         tracker.session_updated.connect(on_session_updated)
@@ -545,6 +573,17 @@ class MainWindow(QMainWindow):
 
             card.edit_requested.connect(on_edit_game)
 
+            # Active mod profile badge + mod profiles dialog signal
+            active_profile = self.db.get_active_mod_profile(game["id"])
+            if active_profile:
+                card.set_active_mod_profile(active_profile["name"])
+
+            @Slot(int)
+            def on_mod_profiles(gid: int):
+                self._on_mod_profiles_clicked(gid)
+
+            card.mod_profiles_requested.connect(on_mod_profiles)
+
             # Add to grid — alignment is handled by content_grid.setAlignment(AlignTop | AlignLeft)
             self.content_grid.addWidget(card, row, col)
             self._game_cards[game["id"]] = card
@@ -579,6 +618,19 @@ class MainWindow(QMainWindow):
         if result == QDialog.Accepted:  # type: ignore[attr-defined]
             self.refresh_games_list()
 
+    def _on_mod_profiles_clicked(self, game_id: int) -> None:
+        """Open the mod profiles dialog for a game."""
+        from ui.mod_profiles_dialog import ModProfilesDialog
+
+        game_data = self.db.get_game_by_id(game_id)
+        if not game_data:
+            return
+
+        dialog = ModProfilesDialog(self.db, self.mod_manager, game_data, self.current_language, self)
+        result = dialog.exec()
+        if result == QDialog.Accepted:  # type: ignore[attr-defined]
+            self.refresh_games_list()
+
     def _launch_game(self, game_id: int) -> None:
         """Launch the selected game via subprocess.Popen + backup first."""
         from core.backup import get_backup_manager
@@ -606,6 +658,15 @@ class MainWindow(QMainWindow):
                     self.logger.info(f"Backup created: {zip_path}")
             except Exception as e:
                 self.logger.error(f"Failed to create backup for game {game_id}: {e}")
+
+        # Deploy active mod profile before launching (if any)
+        try:
+            active = self.db.get_active_mod_profile(game_id)
+            if active:
+                game_dir = str(exe_path.parent)
+                self.mod_manager.deploy_profile(game_id, game_dir, active["id"])
+        except Exception as e:
+            self.logger.error(f"Failed to deploy mod profile for game {game_id}: {e}")
 
         # Launch the process
         try:
@@ -833,11 +894,13 @@ class SettingsDialog(QDialog):
             backup_count_val = int(db.get_setting("backup_count", "3"))
             auto_backup_val = db.get_setting("auto_backup", "1") == "1"
             track_processes_val = db.get_setting("track_processes", "1") == "1"
+            discord_rpc_val = db.get_setting("discord_rpc", "1") == "1"
         except Exception:
             afk_threshold_val = 5.0
             backup_count_val = 3
             auto_backup_val = True
             track_processes_val = True
+            discord_rpc_val = True
         
         # Language settings group
         lang_group = QGroupBox(t["language_group"])
@@ -887,6 +950,10 @@ class SettingsDialog(QDialog):
         self.track_processes_check = QCheckBox(t["track_processes"])
         self.track_processes_check.setChecked(track_processes_val)
         tracking_layout.addRow(self.track_processes_check)
+
+        self.discord_rpc_check = QCheckBox(t.get("discord_rpc_label", "Discord Rich Presence"))
+        self.discord_rpc_check.setChecked(discord_rpc_val)
+        tracking_layout.addRow(self.discord_rpc_check)
         
         layout.addWidget(tracking_group)
         
@@ -917,12 +984,21 @@ class SettingsDialog(QDialog):
             backup_count_str = str(self.backup_count_spin.value())
             auto_backup_str = "1" if self.auto_backup_check.isChecked() else "0"
             track_processes_str = "1" if self.track_processes_check.isChecked() else "0"
+            discord_rpc_str = "1" if self.discord_rpc_check.isChecked() else "0"
             
             db.set_setting("language", language_code)
             db.set_setting("afk_threshold", afk_threshold_str)
             db.set_setting("backup_count", backup_count_str)
             db.set_setting("auto_backup", auto_backup_str)
             db.set_setting("track_processes", track_processes_str)
+            db.set_setting("discord_rpc", discord_rpc_str)
+            
+            # Sync live state on the main window and toggle RPC connection accordingly
+            parent = self.parent()
+            if hasattr(parent, "discord_enabled"):
+                parent.discord_enabled = discord_rpc_str == "1"
+                if hasattr(parent, "discord_rpc") and not parent.discord_enabled:
+                    parent.discord_rpc.clear_presence()
             
             # Update parent window's current_language and tracker AFK threshold if available
             if hasattr(self.parent(), 'current_language'):
