@@ -45,7 +45,53 @@ from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, Qt, QTimer
 from PySide6.QtGui import QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
+
+
+SINGLE_INSTANCE_NAME = "ZeroHubSingleInstance"
+
+
+def _notify_existing_instance() -> bool:
+    """Return True if another ZeroHub instance is already running."""
+    socket = QLocalSocket()
+    socket.connectToServer(SINGLE_INSTANCE_NAME)
+    if not socket.waitForConnected(200):
+        return False
+    try:
+        socket.write(b"SHOW")
+        socket.waitForBytesWritten(200)
+        socket.flush()
+    except Exception:
+        pass
+    socket.disconnectFromServer()
+    return True
+
+
+def _setup_single_instance_server(window):
+    """Start listening for 'bring window to front' requests from duplicate launches."""
+    server = QLocalServer()
+    QLocalServer.removeServer(SINGLE_INSTANCE_NAME)  # clean stale pipe from crashed run
+
+    def on_connection():
+        conn = server.nextPendingConnection()
+        if not conn:
+            return
+
+        def handle_data():
+            data = bytes(conn.readAll())
+            conn.disconnectFromServer()
+            if data == b"SHOW":
+                window.showNormal()
+                window.raise_()
+                window.activateWindow()
+
+        conn.readyRead.connect(handle_data)
+        QTimer.singleShot(500, conn.disconnectFromServer)
+
+    server.newConnection.connect(on_connection)
+    server.listen(SINGLE_INSTANCE_NAME)
+    return server
 
 
 def resource_path(relative: str) -> Path:
@@ -80,6 +126,10 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("ZeroHub")
     app.setOrganizationName("LocalUser")  # Single user profile per plan spec
+
+    if _notify_existing_instance():
+        logger.info("Another instance is already running, exiting.")
+        return 0
 
     icon_path = resource_path("assets/icon.ico")
     if icon_path.exists():
@@ -122,6 +172,10 @@ def main() -> int:
     from ui.main_window import MainWindow
 
     window = MainWindow()
+
+    server = _setup_single_instance_server(window)
+    logger.info("Single-instance listener started")
+
     window.show()
 
     # Handle clean shut     down on application exit

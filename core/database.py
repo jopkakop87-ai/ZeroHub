@@ -59,6 +59,18 @@ class Database:
                 )
                 conn.commit()
 
+            if current_version < 3:
+                try:
+                    cursor.execute("ALTER TABLE games ADD COLUMN is_favorite INTEGER DEFAULT 0;")
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+                cursor.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                    ("schema_version", "3"),
+                )
+                conn.commit()
+
             # Force-close any sessions left open by a previous run so their time is preserved.
             now_iso = datetime.now().isoformat()
             cursor.execute("UPDATE sessions SET end_time = ? WHERE end_time IS NULL;", (now_iso,))
@@ -402,6 +414,26 @@ class Database:
             )
             row = cursor.fetchone()
             return row[0] if row and row[0] else None
+
+    # --- Favorites ---
+
+    def toggle_favorite(self, game_id: int) -> bool:
+        """Toggle is_favorite for a game. Returns the new favorite state."""
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COALESCE(is_favorite, 0) FROM games WHERE id = ?;", (game_id,)
+            )
+            row = cursor.fetchone()
+            if not row:
+                return False
+            new_state = 1 if row[0] == 0 else 0
+            cursor.execute(
+                "UPDATE games SET is_favorite = ? WHERE id = ?;", (new_state, game_id)
+            )
+            conn.commit()
+            return bool(new_state)
 
     def get_recent_sessions(self, limit: int = 50) -> list[dict]:
         with self._lock:

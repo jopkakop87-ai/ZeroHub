@@ -20,12 +20,14 @@ class GameCard(QFrame):
     deleted = Signal(int)  # game_id — emitted after successful deletion so main window can refresh grid
     edit_requested = Signal(int)  # game_id — emitted when user clicks "Edit" in context menu
     mod_profiles_requested = Signal(int)  # game_id — emitted when user opens mod profiles dialog
+    favorite_toggled = Signal(int)  # game_id — emitted after user toggles the ★ favorite star
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
 
         self.mod_profile_label = QLabel("")
         self.game_id: int = -1
+        self.is_favorite: bool = False
         self.game_name: str = ""
         self.exe_path: str = ""
         self.args: str = ""
@@ -85,6 +87,23 @@ class GameCard(QFrame):
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         
         header_layout.addWidget(self.icon_label, 1)
+
+        # Favorite star button (top-right corner overlay on the cover area)
+        self.favorite_button = QPushButton("☆", header_area)
+        self.favorite_button.setFixedSize(32, 32)
+        self.favorite_button.setToolTip("")
+        self.favorite_button.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(0, 0, 0, 90);
+                color: #8b9dc3;
+                border: none;
+                border-radius: 16px;
+                font-size: 18px;
+                padding: 0px;
+            }
+            QPushButton:hover { background-color: rgba(0, 0, 0, 150); color: #FFD700; }
+        """)
+        self.favorite_button.clicked.connect(self._on_favorite_clicked)
 
         main_layout.addWidget(header_area)
 
@@ -177,6 +196,56 @@ class GameCard(QFrame):
         bottom_layout.addLayout(button_row)
 
         main_layout.addWidget(bottom_panel)
+
+    def resizeEvent(self, event) -> None:
+        """Keep the favorite star pinned to the top-right corner of the card."""
+        super().resizeEvent(event)
+        if hasattr(self, "favorite_button"):
+            self.favorite_button.move(self.width() - self.favorite_button.width() - 8, 8)
+
+    def set_favorite(self, is_favorite: bool) -> None:
+        """Update the star button appearance for favorite state."""
+        self.is_favorite = is_favorite
+        if is_favorite:
+            self.favorite_button.setText("★")
+            self.favorite_button.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(0, 0, 0, 90);
+                    color: #FFD700;
+                    border: none;
+                    border-radius: 16px;
+                    font-size: 18px;
+                    padding: 0px;
+                }
+                QPushButton:hover { background-color: rgba(0, 0, 0, 150); }
+            """)
+        else:
+            self.favorite_button.setText("☆")
+            self.favorite_button.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(0, 0, 0, 90);
+                    color: #8b9dc3;
+                    border: none;
+                    border-radius: 16px;
+                    font-size: 18px;
+                    padding: 0px;
+                }
+                QPushButton:hover { background-color: rgba(0, 0, 0, 150); color: #FFD700; }
+            """)
+
+    def _on_favorite_clicked(self) -> None:
+        """Handle star click — persist via DB and notify main window."""
+        try:
+            from core.database import get_database
+
+            new_state = get_database().toggle_favorite(self.game_id)
+        except Exception as e:
+            print(f"Error toggling favorite for game {self.game_id}: {e}")
+            return
+        self.set_favorite(new_state)
+        tooltip_key = "favorite_tooltip_remove" if new_state else "favorite_tooltip_add"
+        self.favorite_button.setToolTip(self._t().get(tooltip_key, ""))
+        self.favorite_toggled.emit(self.game_id)
 
     def set_game_data(
         self,

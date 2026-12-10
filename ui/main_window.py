@@ -29,6 +29,7 @@ TRANSLATIONS = {
         "stats_button": "📊 Статистика",
         "settings_button": "⚙️ Настройки",
         "add_game_button": "➕ Добавить игру",
+        "scan_games_button": "🔍 Поиск игр",
         "stats_dialog_title": "Статистика игр",
         "settings_dialog_title": "Настройки",
         "games_tab": "Игры",
@@ -78,11 +79,15 @@ TRANSLATIONS = {
         "delete_action": "🗑 Удалить",
         "mod_profiles_action": "🧩 Профили модов",
         "minutes_suffix": " минут",
+        "favorites_filter": "★ Избранное",
+        "favorite_tooltip_add": "Добавить в избранное",
+        "favorite_tooltip_remove": "Убрать из избранного",
     },
     "en": {
         "stats_button": "📊 Statistics",
         "settings_button": "⚙️ Settings",
         "add_game_button": "➕ Add Game",
+        "scan_games_button": "🔍 Scan Games",
         "stats_dialog_title": "Game Statistics",
         "settings_dialog_title": "Settings",
         "games_tab": "Games",
@@ -132,6 +137,9 @@ TRANSLATIONS = {
         "delete_action": "🗑 Delete",
         "mod_profiles_action": "🧩 Mod Profiles",
         "minutes_suffix": " minutes",
+        "favorites_filter": "★ Favorites",
+        "favorite_tooltip_add": "Add to favorites",
+        "favorite_tooltip_remove": "Remove from favorites",
     }
 }
 
@@ -323,10 +331,26 @@ class MainWindow(QMainWindow):
         self.sort_combo.setCurrentIndex(0)
         self.sort_combo.setMaximumHeight(36)
         self.sort_combo.setMinimumWidth(180)
+        self.sort_combo.currentIndexChanged.connect(lambda _: self.refresh_games_list())
         
         header.addWidget(self.search_input, 1)  # stretch to take available space
         header.addSpacing(12)
+
+        self.favorites_checkbox = QCheckBox(TRANSLATIONS[self.current_language].get("favorites_filter", "★ Избранное"))
+        self.favorites_checkbox.setMaximumHeight(36)
+        self.favorites_checkbox.setStyleSheet("""
+            QCheckBox { color: #FFD700; font-size: 14px; }
+            QCheckBox:hover { color: #ffea70; }
+        """)
+        self.favorites_checkbox.toggled.connect(lambda _: self.refresh_games_list())
+        header.addWidget(self.favorites_checkbox)
+
+        header.addSpacing(6)
         header.addWidget(self.sort_combo)
+
+        self.scan_games_button = QPushButton(TRANSLATIONS[self.current_language].get("scan_games_button", "🔍 Scan Games"))
+        self.scan_games_button.clicked.connect(lambda: self._on_scan_games_clicked())
+        header.addWidget(self.scan_games_button)
 
         self.add_game_button = QPushButton(TRANSLATIONS[self.current_language].get("add_game_button", "➕ Добавить игру"))
         self.add_game_button.clicked.connect(lambda: self._on_add_game_clicked())
@@ -498,6 +522,42 @@ class MainWindow(QMainWindow):
         db = get_database()
         games = db.get_all_games()
 
+        # Filter by favorites if the checkbox is active, then sort favorites first
+        search_term = self.search_input.text().strip().lower()
+        show_favorites_only = hasattr(self, "favorites_checkbox") and self.favorites_checkbox.isChecked()
+
+        if show_favorites_only:
+            games = [g for g in games if g.get("is_favorite", 0) == 1]
+
+        if search_term:
+            games = [g for g in games if search_term in g["name"].lower()]
+
+        # Sort by current sort combo, then stable-sort favorites on top
+        sort_index = self.sort_combo.currentIndex()
+        playtimes = {g["id"]: db.get_total_playtime_for_game(g["id"]) for g in games}
+        last_played_map = {}
+        for g in games:
+            lp = db.get_last_session_end_time(g["id"])
+            if lp:
+                from datetime import datetime
+                try:
+                    last_played_map[g["id"]] = datetime.fromisoformat(lp.replace("Z", "+00:00"))
+                except (ValueError, TypeError):
+                    pass
+
+        def sort_key(game):
+            gid = game["id"]
+            if sort_index == 0:  # By last played — most recent first
+                return -(last_played_map[gid].timestamp()) if gid in last_played_map else float("-inf")
+            elif sort_index == 1:  # By playtime — highest first
+                return -playtimes.get(gid, 0)
+            else:  # By name — alphabetical
+                return game["name"].lower()
+
+        games.sort(key=sort_key)
+        # Stable sort: favorites float to the top while preserving chosen order within groups
+        games.sort(key=lambda g: 0 if g.get("is_favorite", 0) == 1 else 1)
+
         # Clear existing cards
         for card in self._game_cards.values():
             self.content_grid.removeWidget(card)
@@ -606,6 +666,17 @@ class MainWindow(QMainWindow):
 
             card.mod_profiles_requested.connect(on_mod_profiles)
 
+            # Favorite state + signal (toggle persists in DB; refresh re-sorts favorites to top)
+            card.set_favorite(bool(game.get("is_favorite", 0)))
+            tooltip_key = "favorite_tooltip_remove" if game.get("is_favorite", 0) else "favorite_tooltip_add"
+            card.favorite_button.setToolTip(TRANSLATIONS[self.current_language].get(tooltip_key, ""))
+
+            @Slot(int)
+            def on_favorite_toggled(gid: int):
+                self.refresh_games_list()
+
+            card.favorite_toggled.connect(on_favorite_toggled)
+
             # Add to grid — alignment is handled by content_grid.setAlignment(AlignTop | AlignLeft)
             self.content_grid.addWidget(card, row, col)
             self._game_cards[game["id"]] = card
@@ -621,6 +692,16 @@ class MainWindow(QMainWindow):
         result = dialog.exec()
 
         if result == QDialog.Accepted:  # type: ignore[attr-defined]
+            self.refresh_games_list()
+
+    def _on_scan_games_clicked(self) -> None:
+        """Open the scan-for-installed-games dialog."""
+        from ui.scan_games_dialog import ScanGamesDialog
+
+        dialog = ScanGamesDialog(
+            self.db, cover_fetcher=None, language=self.current_language, parent=self
+        )
+        if dialog.exec() == QDialog.Accepted:  # type: ignore[attr-defined]
             self.refresh_games_list()
 
     def _on_edit_game(self, game_id: int) -> None:
@@ -754,6 +835,7 @@ class MainWindow(QMainWindow):
             self.sort_combo.setCurrentIndex(current_sort_idx)
         
         self.add_game_button.setText(t["add_game_button"])
+        self.scan_games_button.setText(t["scan_games_button"])
         self.stats_button.setText(t["stats_button"])
         self.settings_button.setText(t["settings_button"])
         
