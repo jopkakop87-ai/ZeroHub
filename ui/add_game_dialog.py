@@ -107,8 +107,11 @@ class CoverFetchThread(QThread):
                 self.cover_fetched.emit(cover_path)
             else:
                 self.fetch_failed.emit(f"Cover not found for '{self.game_name}'")
-        except Exception as e:
-            self.fetch_failed.emit(f"Error fetching cover: {e}")
+        except BaseException as e:
+            try:
+                self.fetch_failed.emit(str(e))
+            except Exception:
+                pass
 
 
 class AddGameDialog(QDialog):

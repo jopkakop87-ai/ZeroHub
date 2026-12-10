@@ -1,7 +1,46 @@
 """ZeroHub — Main entry point."""
 
-import logging
+import faulthandler
+import os
 import sys
+import traceback
+
+
+def _crash_log_path() -> str:
+    """Return path to crash.log next to the exe (frozen) or in project dir (dev)."""
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(sys.executable)
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "crash.log")
+
+
+_crash_log_file = open(_crash_log_path(), "a", encoding="utf-8")
+
+# Dump Python-level stack traces on hard crashes (segfaults etc.) into crash.log
+faulthandler.enable(file=_crash_log_file, all_threads=True)
+
+
+def _excepthook(exc_type, exc_value, exc_tb):
+    """Write full traceback of any unhandled exception to crash.log before exit."""
+    try:
+        with open(_crash_log_path(), "a", encoding="utf-8") as f:
+            f.write("=" * 60 + "\n")
+            f.write("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+            f.flush()
+    except Exception:
+        pass
+    sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+
+sys.excepthook = _excepthook
+
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, Qt, QTimer

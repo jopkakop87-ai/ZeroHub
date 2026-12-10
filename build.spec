@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_data_files
+
 block_cipher = None
 
 
@@ -7,7 +9,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[('C:/Windows/System32/user32.dll', '.')],  # Win32 API for AFK detection (ctypes loads dynamically)
-    datas=[('assets', 'assets')],  # Brand icon bundled with the app
+    datas=[('assets', 'assets')] + collect_data_files('certifi'),  # Brand icon bundled with the app; certifi CA bundle for HTTPS in --windowed exe
     hiddenimports=['PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets'],
     hookspath=[],
     hooksconfig={},
