@@ -1,4 +1,4 @@
-# 🎮 ZeroHub — Game Hub & Playtime Tracker `v1.2.0`
+# 🎮 ZeroHub — Game Hub & Playtime Tracker `v2.0.0`
 
 ![Platform](https://shields.io)
 ![Python](https://shields.io)
@@ -6,23 +6,24 @@
 ![Downloads](https://shields.io)
 ![License](https://shields.io)
 
-Lightweight, minimalist desktop game hub for Windows with playtime tracking, AFK detection, automatic save backups, mod profile switching, auto-game scanning, and Discord Rich Presence — built without store bloat or heavy background launchers.
+Lightweight, minimalist desktop game hub for Windows with live hardware monitoring, Game Boost, an `Alt + H` in-game HUD overlay, screenshot gallery, mod profile switching, auto-game scanning, and Discord Rich Presence — built without store bloat or heavy background launchers.
 
 🇷🇺 **Описание на русском ниже.**
 
 ---
 
-## ✨ Features (`v1.2.0`)
+## ✨ Features (`v2.0.0`)
 
-* ✅ **Store-Free Library & Auto-Scan:** Add any `.exe`, `.bat`, `.cmd`, or `.ps1` game via dialog, Drag & Drop, or automatically scan installed games across local drives (`Steam`, `Epic Games`, custom folders).
-* ✅ **Favorites (`★`) & Instant Search:** Pin favorite games to the top of your library, filter favorites in one click, and sort by last played, playtime, or name.
-* ✅ **Auto-Fetch Covers & Ambience Blur Icons:** Automatically downloads vertical posters from Steam by title or renders square `.exe` icons with a color-matched blurred background.
-* ✅ **Per-Game Mod Profiles & ZIP Installer:** Switch between custom mod presets and **Vanilla (No Mods)** in one click, install mods directly from `.zip` archives, and automatically back up/restore original game files.
-* ✅ **Smart Process Tracking:** Recursively tracks child processes (works with custom launchers and scripts) with accurate local timestamps.
-* ✅ **AFK Detection:** Pauses playtime tracking automatically when there is no mouse/keyboard input for N minutes (`GetLastInputInfo`).
-* ✅ **Automatic Save Backups:** Zips your save folder before launching a game with automatic rotation of the last N backups.
-* ✅ **Discord Rich Presence:** Shows your active game and session timer in Discord (toggleable in Settings).
-* ✅ **Single-Instance System Tray & Live Bilingual UI:** Minimizes cleanly to the Windows tray, focuses the existing window on relaunch, and switches instantly between **English** and **Русский** without restarting.
+* ✅ **Live Hardware Monitor & Game Boost:** Real-time GPU (utilization & temperature), CPU, and RAM stats in the bottom bar, plus automatic High Performance power plan & process priority boost while gaming.
+* ✅ **In-Game HUD Overlay (`Alt + H`):** Translucent always-on-top HUD with session timer, clock, GPU/CPU telemetry, one-click **Screenshot** capture, and **Close Game** button.
+* ✅ **Screenshot Gallery & Game Notes:** View captured screenshots and save custom notes, cheat codes, or server IPs per game.
+* ✅ **4 Custom Themes & Live Bilingual UI:** Switch instantly between **Midnight Blue**, **OLED Pitch Black**, **Cyberpunk Neon**, and **Emerald Dark**, as well as **English** and **Русский**, without restarting.
+* ✅ **Store-Free Library & Auto-Scan:** Add `.exe`, `.bat`, `.cmd`, or `.ps1` games via dialog, Drag & Drop, or auto-scan installed games across local drives (`Steam`, `Epic Games`, custom folders).
+* ✅ **Favorites (`★`) & Auto-Fetch Covers:** Pin favorite games to the top, download vertical posters from Steam, or render square `.exe` icons with a color-matched blurred background.
+* ✅ **Per-Game Mod Profiles & ZIP Installer:** Switch between custom mod presets and **Vanilla (No Mods)** in one click, install mods directly from `.zip` archives, and back up original files automatically.
+* ✅ **Smart Process Tracking & AFK Detection:** Recursively tracks child processes with accurate local timestamps and pauses when idle (`GetLastInputInfo`).
+* ✅ **Automatic Save Backups & Discord Rich Presence:** Zips save folders with rotation before launch and displays your active game in Discord.
+* ✅ **Single-Instance System Tray & Update Checker:** Minimizes cleanly to the Windows tray, focuses the existing window on relaunch, and notifies you when a new GitHub release is available.
 
 ## 📸 Screenshots
 
@@ -39,7 +40,7 @@ Lightweight, minimalist desktop game hub for Windows with playtime tracking, AFK
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/jopkakop87-ai/ZeroHub.git
+git clone https://github.com
 cd ZeroHub
 
 # 2. Create a virtual environment (recommended)
@@ -71,21 +72,28 @@ ZeroHub/
 ├── core/                      # Core logic
 │   ├── database.py            # SQLite wrapper, migrations & CRUD operations
 │   ├── tracker.py             # Background daemon with recursive PID & AFK detection
+│   ├── system_monitor.py      # Live GPU/CPU/RAM telemetry & Game Boost manager
+│   ├── hotkey_listener.py     # Global WinAPI Alt+H hotkey listener
 │   ├── backup.py              # ZIP save backups + rotation
 │   ├── cover_fetcher.py       # Steam Store API cover downloader & cache
 │   ├── game_scanner.py        # Local drive installed game scanner
 │   ├── mod_manager.py         # Per-game mod profile deployer, ZIP installer & vanilla backup
 │   ├── discord_rpc.py         # Discord Rich Presence IPC integration
+│   ├── update_checker.py      # GitHub release update checker
 │   └── icon_extractor.py      # Windows icon extraction & cache
 ├── ui/                        # PySide6 GUI components
 │   ├── main_window.py         # Main window, game grid, stats, settings & tray
 │   ├── game_card.py           # Game card widget with ambience blur, favorite star & mod badge
+│   ├── overlay_window.py      # Translucent Alt+H in-game HUD overlay
+│   ├── game_notes_dialog.py   # Per-game screenshot gallery & notes dialog
 │   ├── add_game_dialog.py     # Add/Edit game dialog with Steam cover fetch
 │   ├── scan_games_dialog.py   # Auto-scan installed games dialog
-│   └── mod_profiles_dialog.py # Per-game mod profile manager dialog
+│   ├── mod_profiles_dialog.py # Per-game mod profile manager dialog
+│   └── themes.py              # 4 built-in QSS color themes
 └── data/                      # Created automatically on first launch (ignored by Git)
     ├── zerohub.db             # SQLite database
     ├── covers/                # Cached game covers
+    ├── screenshots/           # Captured in-game screenshots
     ├── mod_profiles/          # Isolated mod folders & vanilla backups
     └── backups/               # Save backup archives
 ```
@@ -94,13 +102,13 @@ ZeroHub/
 
 ## 🇷🇺 О проекте (Русский)
 
-Лёгкий игровой хаб для Windows с честным трекингом времени, AFK-детекцией, автоматическим бэкапом сохранений, менеджером профилей модов, автопоиском установленных игр и интеграцией с Discord без лишнего «лаунчер-мусора».
+Лёгкий игровой хаб для Windows с живым мониторингом железа, игровым бустом, внутриигровым HUD-оверлеем `Alt + H`, галереей скриншотов, заметками к играм, менеджером профилей модов, автопоиском установленных игр и интеграцией с Discord без лишнего «лаунчер-мусора».
 
-* **Автопоиск игр и поддержка любых скриптов:** сканирование локальных дисков (`Steam`, `Epic Games`, пользовательские папки), а также добавление `.exe`, `.bat` и `.ps1` с рекурсивным отслеживанием дочерних процессов.
-* **Избранное (`★`) и быстрый поиск:** закрепление любимых игр вверху библиотеки, фильтрация избранного в один клик и сортировка по времени игры.
-* **Менеджер профилей модов:** переключение между сборками модов и чистой версией (`Vanilla`) в один клик, установка модов прямо из `.zip` архивов и автоматический бэкап оригинальных файлов игры.
-* **Автообложки и красивый фон иконок:** загрузка постеров из Steam по названию игры и мягкий размытый фон (`Ambience Blur`) для квадратных `.exe`-иконок.
-* **Удобство и лёгкость:** защита от запуска дубликатов в трее Windows, Discord Rich Presence, статистика по дням недели, сохранение настроек в SQLite и живое переключение языка (**English** / **Русский**).
+* **Мониторинг железа и Game Boost:** загрузка и температура GPU, CPU и RAM в реальном времени, а также автоматический перевод игры в высокий приоритет и режим «Высокая производительность» при запуске.
+* **Внутриигровой HUD-оверлей (`Alt + H`):** полупрозрачная панель поверх игры с таймером сессии, часами, датчиками GPU/CPU и мгновенным сохранением скриншотов.
+* **Галерея скриншотов и заметки:** просмотр сделанных снимков экрана и личный блокнот для каждой игры в библиотеке.
+* **4 темы оформления и живой перевод:** мгновенное переключение между темами (**Midnight Blue**, **OLED Pitch Black**, **Cyberpunk Neon**, **Emerald Dark**) и языками (**English** / **Русский**).
+* **Автопоиск игр, избранное (`★`) и профили модов:** сканирование локальных дисков, закрепление любимых игр сверху, переключение сборок модов и чистой версии (`Vanilla`) в один клик, установка модов из `.zip` и бэкап сохранений.
 
 ## 📄 License
 
