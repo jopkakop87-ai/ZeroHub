@@ -71,6 +71,18 @@ class Database:
                 )
                 conn.commit()
 
+            if current_version < 4:
+                try:
+                    cursor.execute("ALTER TABLE games ADD COLUMN notes TEXT DEFAULT '';")
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+                cursor.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                    ("schema_version", "4"),
+                )
+                conn.commit()
+
             # Force-close any sessions left open by a previous run so their time is preserved.
             now_iso = datetime.now().isoformat()
             cursor.execute("UPDATE sessions SET end_time = ? WHERE end_time IS NULL;", (now_iso,))
@@ -526,9 +538,26 @@ class Database:
 
         return result
 
+    def get_game_notes(self, game_id: int) -> str:
+        """Get notes for a specific game."""
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT notes FROM games WHERE id = ?;", (game_id,))
+            row = cursor.fetchone()
+            return row["notes"] if row and row["notes"] else ""
 
-# Global instance (set in main.py after initialization)
-_db_instance: Optional[Database] = None
+    def save_game_notes(self, game_id: int, notes: str) -> bool:
+        """Save notes for a specific game."""
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.cursor()
+            try:
+                cursor.execute("UPDATE games SET notes = ? WHERE id = ?;", (notes, game_id))
+                conn.commit()
+                return cursor.rowcount > 0
+            except sqlite3.Error:
+                return False
 
 
 def get_database() -> Database:

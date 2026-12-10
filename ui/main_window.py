@@ -5,8 +5,9 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal, Slot, QMimeData, QByteArray, QCoreApplication
+from PySide6.QtCore import Qt, Signal, Slot, QMimeData, QByteArray, QCoreApplication, QTimer, QUrl
 from PySide6.QtGui import QAction, QIcon, QFontMetrics, QPixmap, QFont
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QApplication,
     QPushButton, QVBoxLayout, QWidget, QScrollArea, QDialog, QLineEdit, QComboBox, 
@@ -51,6 +52,7 @@ TRANSLATIONS = {
         "tracking_group": "Отслеживание",
         "track_processes": "Отслеживать запущенные процессы",
         "discord_rpc_label": "Discord Rich Presence",
+        "game_boost_label": "⚡ Игровой режим (Высокий приоритет)",
         "save_button": "Сохранить",
         "cancel_button": "Отмена",
         "never_played": "Никогда",
@@ -78,10 +80,15 @@ TRANSLATIONS = {
         "edit_action": "✏️ Редактировать",
         "delete_action": "🗑 Удалить",
         "mod_profiles_action": "🧩 Профили модов",
+        "notes_action": "📸 Скриншоты и заметки",
         "minutes_suffix": " минут",
         "favorites_filter": "★ Избранное",
         "favorite_tooltip_add": "Добавить в избранное",
         "favorite_tooltip_remove": "Убрать из избранного",
+        "theme_group": "Оформление",
+        "theme_label": "Тема оформления:",
+        "update_badge": "⬆ Обновление v{ver}",
+        "update_tooltip": "Доступна новая версия ZeroHub — нажмите, чтобы открыть страницу релизов",
     },
     "en": {
         "stats_button": "📊 Statistics",
@@ -109,6 +116,7 @@ TRANSLATIONS = {
         "tracking_group": "Tracking",
         "track_processes": "Track running processes",
         "discord_rpc_label": "Discord Rich Presence",
+        "game_boost_label": "⚡ Game Boost (High Priority & Power Plan)",
         "save_button": "Save",
         "cancel_button": "Cancel",
         "never_played": "Never",
@@ -136,10 +144,15 @@ TRANSLATIONS = {
         "edit_action": "✏️ Edit",
         "delete_action": "🗑 Delete",
         "mod_profiles_action": "🧩 Mod Profiles",
+        "notes_action": "📸 Screenshots & Notes",
         "minutes_suffix": " minutes",
         "favorites_filter": "★ Favorites",
         "favorite_tooltip_add": "Add to favorites",
         "favorite_tooltip_remove": "Remove from favorites",
+        "theme_group": "Appearance",
+        "theme_label": "Theme:",
+        "update_badge": "⬆ Update v{ver}",
+        "update_tooltip": "A new ZeroHub version is available — click to open the releases page",
     }
 }
 
@@ -223,10 +236,12 @@ class MainWindow(QMainWindow):
             db = get_database()
             self.current_language = db.get_setting("language", "en")
             self.afk_threshold_min = float(db.get_setting("afk_threshold", "5"))
+            self.current_theme = db.get_setting("theme", "midnight")
         except Exception as e:
             self.logger.warning(f"Could not load settings from DB, using defaults: {e}")
             self.current_language = "en"  # Default to English
             self.afk_threshold_min = 5.0
+            self.current_theme = "midnight"
         
         # Drag & drop tracking state
         self.is_dragging_over = False
@@ -239,29 +254,9 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.logger.warning(f"Could not set window icon: {e}")
 
-        # Apply dark theme stylesheet (plan spec)
-        self.setStyleSheet("""
-            QMainWindow {
-                background-color: #1a1b20;
-            }
-            QScrollArea {
-                border: none;
-            }
-            QWidget#contentContainer {
-                background-color: transparent;
-            }
-            QPushButton {
-                background-color: #7aa2f7;
-                color: white;
-                border: none;
-                padding: 8px 16px;
-                border-radius: 4px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #5a8de6;
-            }
-        """)
+        # Apply theme stylesheet (live-switchable via themes.get_stylesheet)
+        from ui.themes import get_stylesheet
+        self.setStyleSheet(get_stylesheet(self.current_theme))
 
         self._setup_ui()
 
@@ -283,9 +278,63 @@ class MainWindow(QMainWindow):
 
         self.setup_system_tray()
         self._connect_signals()
-        
+
+        # Live hardware monitor (GPU / CPU / RAM) — plaque in bottom bar
+        from core.system_monitor import SystemMonitor
+        self.system_monitor = SystemMonitor(self)
+        self.system_monitor.stats_updated.connect(self._on_stats_updated)
+        self.system_monitor.start()
+
+        # Module 2: HUD overlay + global Alt+H hotkey
+        from ui.overlay_window import GameOverlayWindow
+        from core.hotkey_listener import HotkeyListener
+        self.overlay = GameOverlayWindow()
+        self.hotkey_listener = HotkeyListener(self)
+        self.hotkey_listener.hotkey_triggered.connect(self.overlay.toggle_overlay)
+        self.system_monitor.stats_updated.connect(self.overlay.update_stats)
+        if not self.hotkey_listener.start():
+            self.logger.warning("Global hotkey (Alt+H) unavailable")
+
         # Load games from database on startup
         self.refresh_games_list()
+
+        # Module 4: background GitHub update check — shows badge in bottom bar if newer release exists
+        self._start_update_check()
+
+    def _start_update_check(self) -> None:
+        """Start a silent background UpdateChecker; show clickable badge when an update exists."""
+        try:
+            from core.update_checker import UpdateChecker
+            self.update_checker = UpdateChecker(parent=self)
+            self.update_checker.update_available.connect(self._on_update_available)
+            self.update_checker.start()
+        except Exception as e:
+            self.logger.warning(f"Update checker failed to start: {e}")
+
+    def apply_theme(self, theme_key: str) -> None:
+        """Switch the app color theme live and remember it for later retranslation."""
+        from ui.themes import get_stylesheet
+        self.current_theme = theme_key
+        self.setStyleSheet(get_stylesheet(theme_key))
+
+    def _on_update_available(self, latest_version: str, release_url: str) -> None:
+        """Show a clickable update badge in the bottom bar opening the releases page."""
+        t = TRANSLATIONS[self.current_language]
+        self.update_badge_button = QPushButton(
+            t.get("update_badge", "⬆ Update v{ver}").format(ver=latest_version)
+        )
+        self.update_badge_button.setToolTip(t.get("update_tooltip", ""))
+        self.update_badge_button.setStyleSheet("""
+            QPushButton {
+                background-color: #f59e0b; color: #1a1a1a; font-weight: bold;
+                border: none; padding: 8px 16px; border-radius: 4px;
+            }
+            QPushButton:hover { background-color: #d97706; }
+        """)
+        self.update_badge_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(release_url))
+        )
+        self.tab_bar_layout.insertWidget(1, self.update_badge_button)
 
     def _setup_ui(self) -> None:
         """Initialize the main layout."""
@@ -376,7 +425,21 @@ class MainWindow(QMainWindow):
 
         # Tab bar at bottom (for future: Stats / Settings tabs)
         tab_bar = QHBoxLayout()
-        
+        self.tab_bar_layout = tab_bar  # kept for update-badge insertion
+
+        # Hardware sensors plaque (GPU / CPU / RAM), updated by SystemMonitor
+        self.sensors_label = QLabel("")
+        self.sensors_label.setStyleSheet("""
+            QLabel {
+                background-color: rgba(42, 43, 53, 180);
+                color: #c0caf5;
+                padding: 6px 14px;
+                border-radius: 6px;
+                font-size: 13px;
+            }
+        """)
+
+        tab_bar.addWidget(self.sensors_label)
         tab_bar.addStretch()
         self.stats_button = QPushButton(TRANSLATIONS[self.current_language]["stats_button"])
         self.settings_button = QPushButton(TRANSLATIONS[self.current_language]["settings_button"])
@@ -483,6 +546,10 @@ class MainWindow(QMainWindow):
                 game = self.db.get_game_by_id(game_id)
                 if game:
                     self.discord_rpc.update_presence(game["name"])
+            if getattr(self, "overlay", None):
+                game = self.db.get_game_by_id(game_id)
+                name = game["name"] if game else ""
+                QTimer.singleShot(0, lambda: self.overlay.set_active_game(game_id, name))
 
         @Slot(int, float)
         def on_session_updated(game_id: int, total_seconds: float):
@@ -499,6 +566,9 @@ class MainWindow(QMainWindow):
                 card.update_stats(final_total, last_played_iso)
             if hasattr(self, "discord_rpc"):
                 self.discord_rpc.clear_presence()
+            overlay = getattr(self, "overlay", None)
+            if overlay and getattr(overlay, "_game_id", None) == game_id:
+                QTimer.singleShot(0, lambda: overlay.set_active_game(None))
 
         tracker.session_started.connect(on_session_started)
         tracker.session_updated.connect(on_session_updated)
@@ -507,8 +577,44 @@ class MainWindow(QMainWindow):
         # Force-save session time on any quit path (window close, tray exit, app shutdown).
         QCoreApplication.instance().aboutToQuit.connect(self._on_about_to_quit)  # type: ignore[attr-defined]
 
+    def _on_stats_updated(self, stats: dict) -> None:
+        """Update the hardware sensors plaque from SystemMonitor signal."""
+        parts = []
+        if stats.get("gpu_name") is not None:
+            # Shorten common vendor prefixes for compact display (e.g. "NVIDIA GeForce RTX 5070" -> "RTX 5070")
+            short_name = stats["gpu_name"]
+            for prefix in ("NVIDIA GeForce ", "GeForce "):
+                if short_name.startswith(prefix):
+                    short_name = short_name[len(prefix):]
+            parts.append(f"🎮 {short_name}: {stats['gpu_load']}% ({stats['gpu_temp']}\u00b0C)")
+        parts.append(f"CPU: {stats['cpu_percent']}%")
+        parts.append(f"RAM: {stats['ram_used_gb']} / {stats['ram_total_gb']} GB")
+        self.sensors_label.setText("  |  ".join(parts))
+
     def _on_about_to_quit(self) -> None:
         """Ensure tracker is stopped and current session saved before the app exits."""
+        if getattr(self, "update_checker", None):
+            try:
+                self.update_checker.requestInterruption()
+                self.update_checker.quit()
+                self.update_checker.wait(1000)
+            except Exception as e:
+                print(f"Error stopping update checker on quit: {e}")
+        if getattr(self, "hotkey_listener", None):
+            try:
+                self.hotkey_listener.stop()
+            except Exception as e:
+                print(f"Error stopping hotkey listener on quit: {e}")
+        if getattr(self, "overlay", None):
+            try:
+                self.overlay.close()
+            except Exception as e:
+                print(f"Error closing overlay on quit: {e}")
+        if getattr(self, "system_monitor", None):
+            try:
+                self.system_monitor.stop()
+            except Exception as e:
+                print(f"Error stopping system monitor on quit: {e}")
         if getattr(self, "tracker", None):
             try:
                 self.tracker.stop()
@@ -666,6 +772,13 @@ class MainWindow(QMainWindow):
 
             card.mod_profiles_requested.connect(on_mod_profiles)
 
+            # Screenshots & Notes dialog signal
+            @Slot(int)
+            def on_notes_requested(gid: int):
+                self._on_notes_clicked(gid)
+
+            card.notes_requested.connect(on_notes_requested)
+
             # Favorite state + signal (toggle persists in DB; refresh re-sorts favorites to top)
             card.set_favorite(bool(game.get("is_favorite", 0)))
             tooltip_key = "favorite_tooltip_remove" if game.get("is_favorite", 0) else "favorite_tooltip_add"
@@ -733,6 +846,17 @@ class MainWindow(QMainWindow):
         result = dialog.exec()
         if result == QDialog.Accepted:  # type: ignore[attr-defined]
             self.refresh_games_list()
+
+    def _on_notes_clicked(self, game_id: int) -> None:
+        """Open the screenshots & notes dialog for a game."""
+        from ui.game_notes_dialog import GameNotesDialog
+
+        game_data = self.db.get_game_by_id(game_id)
+        if not game_data:
+            return
+
+        dialog = GameNotesDialog(self.db, game_data, self.current_language, self)
+        dialog.exec()
 
     def _launch_game(self, game_id: int) -> None:
         """Launch the selected game via subprocess.Popen + backup first."""
@@ -999,12 +1123,16 @@ class SettingsDialog(QDialog):
             auto_backup_val = db.get_setting("auto_backup", "1") == "1"
             track_processes_val = db.get_setting("track_processes", "1") == "1"
             discord_rpc_val = db.get_setting("discord_rpc", "1") == "1"
+            game_boost_val = db.get_setting("game_boost", "1") == "1"
+            theme_val = db.get_setting("theme", "midnight")
         except Exception:
             afk_threshold_val = 5.0
             backup_count_val = 3
             auto_backup_val = True
             track_processes_val = True
             discord_rpc_val = True
+            game_boost_val = True
+            theme_val = "midnight"
         
         # Language settings group
         lang_group = QGroupBox(t["language_group"])
@@ -1017,6 +1145,32 @@ class SettingsDialog(QDialog):
         current_index = 0 if language == "en" else 1
         self.language_combo.setCurrentIndex(current_index)
         lang_layout.addRow(t["language_label"], self.language_combo)
+        
+        # Theme selector (Module 4): applied live on change, persisted in SQLite under "theme"
+        from ui.themes import THEMES as _THEMES
+        theme_group = QGroupBox(t.get("theme_group", "🎨 Theme / Тема оформления"))
+        theme_layout = QFormLayout(theme_group)
+
+        self.theme_combo = QComboBox()
+        for key, palette in _THEMES.items():
+            self.theme_combo.addItem(f"🎨 {palette['name']}", key)
+        # Select currently saved theme (fallback to first item if unknown key)
+        theme_idx = self.theme_combo.findData(theme_val)
+        self.theme_combo.setCurrentIndex(theme_idx if theme_idx >= 0 else 0)
+
+        def _apply_theme_live():
+            """Apply the selected theme instantly, without restarting the app."""
+            from ui.themes import get_stylesheet
+            qss = get_stylesheet(self.theme_combo.currentData())
+            QApplication.instance().setStyleSheet(qss)
+            # Sync parent MainWindow stylesheet so it doesn't override the app-level one
+            if hasattr(self.parent(), "apply_theme"):
+                self.parent().apply_theme(self.theme_combo.currentData())
+
+        self.theme_combo.currentIndexChanged.connect(_apply_theme_live)
+        theme_layout.addRow(t.get("theme_label", "Theme:"), self.theme_combo)
+
+        layout.addWidget(theme_group)
         
         layout.addWidget(lang_group)
         
@@ -1058,6 +1212,10 @@ class SettingsDialog(QDialog):
         self.discord_rpc_check = QCheckBox(t.get("discord_rpc_label", "Discord Rich Presence"))
         self.discord_rpc_check.setChecked(discord_rpc_val)
         tracking_layout.addRow(self.discord_rpc_check)
+
+        self.game_boost_check = QCheckBox(t.get("game_boost_label", "\u26a1 Game Boost (High Priority & Power Plan)"))
+        self.game_boost_check.setChecked(game_boost_val)
+        tracking_layout.addRow(self.game_boost_check)
         
         layout.addWidget(tracking_group)
         
@@ -1089,6 +1247,8 @@ class SettingsDialog(QDialog):
             auto_backup_str = "1" if self.auto_backup_check.isChecked() else "0"
             track_processes_str = "1" if self.track_processes_check.isChecked() else "0"
             discord_rpc_str = "1" if self.discord_rpc_check.isChecked() else "0"
+            game_boost_str = "1" if self.game_boost_check.isChecked() else "0"
+            theme_key = self.theme_combo.currentData() or "midnight"
             
             db.set_setting("language", language_code)
             db.set_setting("afk_threshold", afk_threshold_str)
@@ -1096,6 +1256,8 @@ class SettingsDialog(QDialog):
             db.set_setting("auto_backup", auto_backup_str)
             db.set_setting("track_processes", track_processes_str)
             db.set_setting("discord_rpc", discord_rpc_str)
+            db.set_setting("game_boost", game_boost_str)
+            db.set_setting("theme", theme_key)
             
             # Sync live state on the main window and toggle RPC connection accordingly
             parent = self.parent()
@@ -1107,6 +1269,8 @@ class SettingsDialog(QDialog):
             # Update parent window's current_language and tracker AFK threshold if available
             if hasattr(self.parent(), 'current_language'):
                 self.parent().current_language = language_code
+            if hasattr(self.parent(), 'apply_theme'):
+                self.parent().apply_theme(theme_key)
             if hasattr(self.parent(), 'tracker') and self.parent().tracker is not None:
                 try:
                     afk_min = float(afk_threshold_str)

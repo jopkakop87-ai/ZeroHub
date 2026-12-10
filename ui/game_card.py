@@ -21,6 +21,7 @@ class GameCard(QFrame):
     edit_requested = Signal(int)  # game_id — emitted when user clicks "Edit" in context menu
     mod_profiles_requested = Signal(int)  # game_id — emitted when user opens mod profiles dialog
     favorite_toggled = Signal(int)  # game_id — emitted after user toggles the ★ favorite star
+    notes_requested = Signal(int)  # game_id — emitted when user clicks "Screenshots & Notes" menu item
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -475,6 +476,10 @@ class GameCard(QFrame):
         t = self._t()
         mod_profiles_label = t.get("mod_profiles_action", "🧩 Mod Profiles")
         menu.addAction(mod_profiles_label, lambda: self.mod_profiles_requested.emit(self.game_id))
+
+        # Screenshots & Notes action — open gallery/notes dialog
+        notes_label = t.get("notes_action", "📸 Screenshots & Notes")
+        menu.addAction(notes_label, lambda: self.notes_requested.emit(self.game_id))
         
         # Show menu at mouse position (relative to card widget, not screen coords)
         from PySide6.QtCore import QPoint

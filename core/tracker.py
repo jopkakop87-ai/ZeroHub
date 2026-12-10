@@ -39,6 +39,14 @@ class ProcessTracker(QObject):
         # Current tracking state per game_id -> {"pid": int, "session_id": int, "session_seconds": float}
         self._active_sessions: dict[int, dict] = {}
 
+        # Game Boost: remember previous power scheme GUID to restore after sessions end
+        try:
+            from core.database import get_database
+            self.game_boost_enabled = get_database().get_setting("game_boost", "1") == "1"
+        except Exception:
+            self.game_boost_enabled = False
+        self._previous_power_plan_guid: Optional[str] = None
+
         self.logger = logging.getLogger(__name__)
 
     def _init_windows_api(self) -> None:
@@ -145,6 +153,16 @@ class ProcessTracker(QObject):
             "session_seconds": 0.0,
         }
 
+        # Game Boost: high priority + High Performance power plan on first game launch
+        try:
+            from core.database import get_database
+            if self._previous_power_plan_guid is None and \
+                    get_database().get_setting("game_boost", "1") == "1":
+                from core.system_monitor import apply_game_boost
+                self._previous_power_plan_guid = apply_game_boost(pid)
+        except Exception as e:
+            self.logger.debug(f"Game boost failed to apply: {e}")
+
         self.session_started.emit(game_id)
         self.logger.info(f"Started tracking game {game_id} (PID: {pid})")
 
@@ -188,6 +206,16 @@ class ProcessTracker(QObject):
         db.end_session(session_info["session_id"], 0.0)
 
         del self._active_sessions[game_id]
+
+        # Game Boost: restore the original power plan when no games are running anymore
+        if not self._active_sessions and self._previous_power_plan_guid is not None:
+            try:
+                from core.system_monitor import restore_power_plan
+                restore_power_plan(self._previous_power_plan_guid)
+            except Exception as e:
+                self.logger.debug(f"Game boost power plan restore failed: {e}")
+            finally:
+                self._previous_power_plan_guid = None
 
         self.session_ended.emit(game_id, current_total)
         self.logger.info(f"Ended session for game {game_id}, total: {current_total:.1f}s")
