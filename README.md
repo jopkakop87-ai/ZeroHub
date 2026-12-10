@@ -1,25 +1,38 @@
-# 🎮 ZeroHub — Game Hub & Playtime Tracker `v0.6.0-beta`
+# 🎮 ZeroHub — Game Hub & Playtime Tracker `v1.0.0`
 
-Lightweight, minimalist desktop game hub for Windows with playtime tracking, AFK detection, and automatic save backups — built without store bloat or heavy background launchers.  
-**Tech Stack:** Python 3.11+, PySide6 (Qt 6), psutil + ctypes WinAPI, SQLite.
+![Platform](https://shields.io)
+![Python](https://shields.io)
+![UI](https://shields.io)
+![Downloads](https://shields.io)
+![License](https://shields.io)
+
+Lightweight, minimalist desktop game hub for Windows with playtime tracking, AFK detection, automatic save backups, mod profile switching, and Discord Rich Presence — built without store bloat or heavy background launchers.
 
 🇷🇺 **Описание на русском ниже.**
 
 ---
 
-## ✨ Features (`v0.6.0-beta`)
+## ✨ Features (`v1.0.0`)
 
 * ✅ **Store-Free Game Library:** Add any `.exe`, `.bat`, `.cmd`, or `.ps1` game/script via dialog or Drag & Drop.
 * ✅ **Auto-Fetch Covers & Smart Icons:** Automatically downloads vertical game covers from Steam by title or cleanly centers `.exe` icons.
+* ✅ **Per-Game Mod Profiles:** Switch between custom mod presets and **Vanilla (No Mods)** in one click with automatic backup and restoration of original game files.
 * ✅ **Smart Process Tracking:** Recursively tracks child processes (works with custom launchers and scripts).
 * ✅ **AFK Detection:** Pauses playtime tracking automatically when there is no mouse/keyboard input for N minutes (`GetLastInputInfo`).
 * ✅ **Automatic Save Backups:** Zips your save folder before launching a game with automatic rotation of the last N backups.
-* ✅ **Statistics & Persistent Settings:** View total playtime, top games, weekly activity, and save AFK threshold, backup count, and Windows autostart in SQLite.
+* ✅ **Discord Rich Presence:** Shows your active game and session timer in Discord (toggleable in Settings).
+* ✅ **Statistics & Persistent Settings:** View total playtime, top games, weekly activity, and save all preferences in SQLite.
 * ✅ **System Tray & Live Bilingual UI:** Minimizes cleanly to the Windows tray and switches instantly between **English** and **Русский** without restarting.
+
+## 📸 Screenshots
+
+| Game Library & Mod Profiles | Statistics |
+| :---: | :---: |
+| ![Main Window](docs/screenshot_main.png) | ![Statistics](docs/screenshot_stats.png) |
 
 ## 🚀 Quick Start (Windows)
 
-1. Download **`ZeroHub.exe`** (~51 MB, standalone) from the **[Releases](https://github.com)** page.
+1. Download **`ZeroHub.exe`** (standalone, no Python required) from the **[Releases](https://github.com)** page.
 2. Place it in any folder and run `ZeroHub.exe`.
 
 ## 🛠️ Run from Source & Build `.exe`
@@ -46,23 +59,54 @@ To build a standalone single-file `.exe` using **PyInstaller**:
 build.bat
 ```
 
-## 🗺️ Roadmap (`v0.6.0` → `v1.0.0`)
+## 📁 Project Structure
+
+```text
+ZeroHub/
+├── main.py                    # Entry point & app initialization
+├── build.bat                  # One-file PyInstaller build script
+├── build.spec                 # PyInstaller configuration
+├── requirements.txt           # Python dependencies
+├── assets/                    # App icons (.ico / .png)
+├── core/                      # Core logic
+│   ├── database.py            # SQLite wrapper, migrations & CRUD operations
+│   ├── tracker.py             # Background daemon with recursive PID & AFK detection
+│   ├── backup.py              # ZIP save backups + rotation
+│   ├── cover_fetcher.py       # Steam Store API cover downloader & cache
+│   ├── mod_manager.py         # Per-game mod profile deployer & vanilla backup
+│   ├── discord_rpc.py         # Discord Rich Presence IPC integration
+│   └── icon_extractor.py      # Windows icon extraction & cache
+├── ui/                        # PySide6 GUI components
+│   ├── main_window.py         # Main window, game grid, stats, settings & tray
+│   ├── game_card.py           # Game card widget with mod profile badge
+│   ├── add_game_dialog.py     # Add/Edit game dialog with Steam cover fetch
+│   └── mod_profiles_dialog.py # Per-game mod profile manager dialog
+└── data/                      # Created automatically on first launch (ignored by Git)
+    ├── zerohub.db             # SQLite database
+    ├── covers/                # Cached game covers
+    ├── mod_profiles/          # Isolated mod folders & vanilla backups
+    └── backups/               # Save backup archives
+```
+
+## 🗺️ Roadmap (`v1.0.0` Completed)
 
 * ✅ Center alignment and transparent margin cropping for small `.exe` icons
 * ✅ Auto-fetch game covers by title via Steam API
-* 🔄 Per-game mod profile switcher before launch
-* 🔄 Discord Rich Presence integration
+* ✅ Per-game mod profile switcher before launch
+* ✅ Discord Rich Presence integration
 
 ---
 
 ## 🇷🇺 О проекте (Русский)
 
-Лёгкий игровой хаб для Windows с честным трекингом времени, AFK-детекцией и автоматическим бэкапом сохранений без лишнего «лаунчер-мусора».
+Лёгкий игровой хаб для Windows с честным трекингом времени, AFK-детекцией, автоматическим бэкапом сохранений, менеджером профилей модов и интеграцией с Discord без лишнего «лаунчер-мусора».
 
 * **Поддержка любых игр и скриптов:** добавление `.exe`, `.bat` и `.ps1` (включая фанатские сборки и лаунчеры) с рекурсивным отслеживанием дочерних процессов.
+* **Менеджер профилей модов:** переключение между сборками модов и чистой версией (`Vanilla`) в один клик с автоматическим бэкапом оригинальных файлов игры.
 * **Автообложки и защита прогресса:** загрузка постеров из Steam по названию игры и автоматический ZIP-бэкап сохранений перед запуском.
-* **Удобство и лёгкость:** сворачивание в системный трей Windows, статистика по дням недели, сохранение настроек в SQLite и живое переключение языка (**English** / **Русский**).
+* **Удобство и лёгкость:** сворачивание в системный трей Windows, Discord Rich Presence, статистика по дням недели, сохранение настроек в SQLite и живое переключение языка (**English** / **Русский**).
 
 ## 📄 License
 
 MIT License — use freely.
+
