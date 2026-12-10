@@ -5,7 +5,15 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
+
+
+def resource_path(relative: str) -> Path:
+    """Resolve a bundled asset path, works both in dev and PyInstaller (_MEIPASS)."""
+    base = getattr(sys, "_MEIPASS", None)
+    root = Path(base) if base else Path(__file__).resolve().parent
+    return root / relative
 
 
 def setup_logging() -> None:
@@ -33,6 +41,10 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("ZeroHub")
     app.setOrganizationName("LocalUser")  # Single user profile per plan spec
+
+    icon_path = resource_path("assets/icon.ico")
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
 
     # Initialize database (creates data/ folder if needed)
     from core.database import init_database, close_database

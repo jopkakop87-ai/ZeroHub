@@ -7,7 +7,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[('C:/Windows/System32/user32.dll', '.')],  # Win32 API for AFK detection (ctypes loads dynamically)
-    datas=[],
+    datas=[('assets', 'assets')],  # Brand icon bundled with the app
     hiddenimports=['PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets'],
     hookspath=[],
     hooksconfig={},
@@ -27,6 +27,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='ZeroHub',
+    icon='assets/icon.ico',  # Icon for ZeroHub.exe in Windows Explorer
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

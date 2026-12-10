@@ -1,6 +1,7 @@
 """Main application window — grid of game cards with tabs for stats and settings."""
 
 import logging
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -13,6 +14,14 @@ from PySide6.QtWidgets import (
     QCheckBox, QGroupBox, QFormLayout, QTableWidget, QTableWidgetItem, QHeaderView,
     QTabWidget, QProgressBar
 )
+
+
+def resource_path(relative: str) -> Path:
+    """Resolve a bundled asset path, works both in dev and PyInstaller (_MEIPASS)."""
+    base = getattr(sys, "_MEIPASS", None)
+    root = Path(base) if base else Path(__file__).resolve().parent.parent
+    return root / relative
+
 
 # Translation dictionary
 TRANSLATIONS = {
@@ -191,14 +200,27 @@ class MainWindow(QMainWindow):
         self.logger = logging.getLogger(__name__)
         self._game_cards: dict[int, "GameCard"] = {}  # game_id -> widget
         
-        # Language support
-        self.current_language = "en"  # Default to English
+        # Language support — load from DB on startup
+        try:
+            from core.database import get_database
+            db = get_database()
+            self.current_language = db.get_setting("language", "en")
+            self.afk_threshold_min = float(db.get_setting("afk_threshold", "5"))
+        except Exception as e:
+            self.logger.warning(f"Could not load settings from DB, using defaults: {e}")
+            self.current_language = "en"  # Default to English
+            self.afk_threshold_min = 5.0
         
         # Drag & drop tracking state
         self.is_dragging_over = False
 
         self.setWindowTitle(TRANSLATIONS[self.current_language].get("window_title", "ZeroHub — Game Hub"))
         self.setMinimumSize(900, 600)
+
+        try:
+            self.setWindowIcon(QIcon(str(resource_path("assets/icon.ico"))))
+        except Exception as e:
+            self.logger.warning(f"Could not set window icon: {e}")
 
         # Apply dark theme stylesheet (plan spec)
         self.setStyleSheet("""
@@ -225,6 +247,14 @@ class MainWindow(QMainWindow):
         """)
 
         self._setup_ui()
+
+        # Tracker handle for live AFK threshold updates (may not be initialized in tests)
+        try:
+            from core.tracker import get_tracker
+            self.tracker = get_tracker()
+        except RuntimeError:
+            self.tracker = None
+
         self.setup_system_tray()
         self._connect_signals()
         
@@ -326,7 +356,9 @@ class MainWindow(QMainWindow):
         
         # Create icon from app logo or default Qt icon
         try:
-            pixmap = QPixmap("data/icons/logo.png")  # Custom logo path per project structure
+            pixmap = QPixmap(str(resource_path("assets/icon.png")))  # Brand asset, _MEIPASS-aware
+            if pixmap.isNull():
+                pixmap = QPixmap(str(resource_path("data/icons/logo.png")))  # Legacy custom logo path
             if not pixmap.isNull():
                 self.tray_icon.setIcon(QIcon(pixmap))
             else:
@@ -341,15 +373,19 @@ class MainWindow(QMainWindow):
         
         context_menu = QMenu()
         
-        open_action = QAction("🖥️ Открыть ZeroHub")
+        t = TRANSLATIONS[self.current_language]
+        open_action = QAction(t.get("tray_open", "🖥️ Open ZeroHub"))
         open_action.triggered.connect(lambda: self.show())
         context_menu.addAction(open_action)
         
         status_label_widget = QLabel(f"Запущено игр: {len(self._game_cards)}")
         # Add a non-interactive widget to show game count in context menu (optional)
-        exit_action = QAction("🚪 Выход")
+        exit_action = QAction(t.get("tray_exit", "🚪 Exit"))
         exit_action.triggered.connect(lambda: QApplication.quit())
         context_menu.addAction(exit_action)
+
+        self._tray_open_action = open_action
+        self._tray_exit_action = exit_action
 
         self.tray_icon.setContextMenu(context_menu)
         
@@ -429,6 +465,12 @@ class MainWindow(QMainWindow):
             self.content_grid.addWidget(placeholder_label, 0, 0)
             return
 
+        # Hide any leftover placeholder label from previous refresh
+        for i in range(self.content_grid.count()):
+            widget = self.content_grid.itemAt(i).widget()
+            if isinstance(widget, QLabel):
+                widget.setVisible(False)
+
         # Calculate dynamic number of columns based on window width (responsive layout)
         # Use minimum reasonable width to ensure grid works even before first render
         available_width = max(self.width() - 48, 700)  # fallback: assume at least ~3 cols fit
@@ -496,6 +538,13 @@ class MainWindow(QMainWindow):
 
             card.deleted.connect(on_delete_card)
 
+            # Handle edit signal from game card menu
+            @Slot(int)
+            def on_edit_game(gid: int):
+                self._on_edit_game(gid)
+
+            card.edit_requested.connect(on_edit_game)
+
             # Add to grid — alignment is handled by content_grid.setAlignment(AlignTop | AlignLeft)
             self.content_grid.addWidget(card, row, col)
             self._game_cards[game["id"]] = card
@@ -508,6 +557,23 @@ class MainWindow(QMainWindow):
         from ui.add_game_dialog import AddGameDialog
 
         dialog = AddGameDialog(parent=self)
+        result = dialog.exec()
+
+        if result == QDialog.Accepted:  # type: ignore[attr-defined]
+            self.refresh_games_list()
+
+    def _on_edit_game(self, game_id: int) -> None:
+        """Open dialog to edit an existing game."""
+        from ui.add_game_dialog import AddGameDialog
+        from core.database import get_database
+
+        db = get_database()
+        game_data = db.get_game_by_id(game_id)
+        if not game_data:
+            print(f"Error: Game with ID {game_id} not found")
+            return
+
+        dialog = AddGameDialog(parent=self, game_data=game_data)
         result = dialog.exec()
 
         if result == QDialog.Accepted:  # type: ignore[attr-defined]
@@ -577,24 +643,43 @@ class MainWindow(QMainWindow):
         """Open settings dialog."""
         dialog = SettingsDialog(parent=self)
         if dialog.exec() == QDialog.Accepted:
-            # Update language if changed
+            # Update language and apply immediately (live retranslation without restart)
             new_language = dialog.get_language()
-            if new_language != self.current_language:
-                self.current_language = new_language
-                self._update_ui_language()
-            self.refresh_games_list()
+            self.current_language = new_language
+            try:
+                from core.database import get_database
+                get_database().set_setting("language", self.current_language)
+            except Exception as e:
+                self.logger.error(f"Failed to persist language setting: {e}")
+            self.retranslate_ui()
     
     def _update_ui_language(self) -> None:
-        """Update UI text based on current language."""
+        """Update UI text based on current language (alias for retranslate_ui)."""
+        self.retranslate_ui()
+
+    def retranslate_ui(self) -> None:
+        """Live-update all visible texts from TRANSLATIONS[self.current_language]."""
         t = TRANSLATIONS[self.current_language]
         self.setWindowTitle(t["window_title"])
         self.search_input.setPlaceholderText(t["search_placeholder"])
-        self.sort_combo.setItemText(0, t["sort_recent"])
-        self.sort_combo.setItemText(1, t["sort_playtime"])
-        self.sort_combo.setItemText(2, t["sort_name"])
+        
+        # Sort combo — preserve current index
+        current_sort_idx = self.sort_combo.currentIndex()
+        self.sort_combo.clear()
+        self.sort_combo.addItems([t["sort_recent"], t["sort_playtime"], t["sort_name"]])
+        if 0 <= current_sort_idx < self.sort_combo.count():
+            self.sort_combo.setCurrentIndex(current_sort_idx)
+        
         self.add_game_button.setText(t["add_game_button"])
         self.stats_button.setText(t["stats_button"])
         self.settings_button.setText(t["settings_button"])
+        
+        # System tray menu (if initialized)
+        if hasattr(self, "_tray_open_action"):
+            self._tray_open_action.setText(t.get("tray_open", "🖥️ Open ZeroHub"))
+        if hasattr(self, "_tray_exit_action"):
+            self._tray_exit_action.setText(t.get("tray_exit", "🚪 Exit"))
+        
         # Refresh game cards with new language
         for card in self._game_cards.values():
             card.language = self.current_language
@@ -740,6 +825,20 @@ class SettingsDialog(QDialog):
         
         layout = QVBoxLayout(self)
         
+        # Load settings from DB (with fallbacks to defaults)
+        try:
+            from core.database import get_database
+            db = get_database()
+            afk_threshold_val = float(db.get_setting("afk_threshold", "5"))
+            backup_count_val = int(db.get_setting("backup_count", "3"))
+            auto_backup_val = db.get_setting("auto_backup", "1") == "1"
+            track_processes_val = db.get_setting("track_processes", "1") == "1"
+        except Exception:
+            afk_threshold_val = 5.0
+            backup_count_val = 3
+            auto_backup_val = True
+            track_processes_val = True
+        
         # Language settings group
         lang_group = QGroupBox(t["language_group"])
         lang_layout = QFormLayout(lang_group)
@@ -760,7 +859,7 @@ class SettingsDialog(QDialog):
         
         self.afk_threshold_spin = QDoubleSpinBox()
         self.afk_threshold_spin.setRange(1.0, 60.0)
-        self.afk_threshold_spin.setValue(5.0)
+        self.afk_threshold_spin.setValue(afk_threshold_val)
         self.afk_threshold_spin.setSuffix(t["minutes_suffix"])
         afk_layout.addRow(t["afk_threshold"], self.afk_threshold_spin)
         
@@ -772,11 +871,11 @@ class SettingsDialog(QDialog):
         
         self.backup_count_spin = QSpinBox()
         self.backup_count_spin.setRange(1, 10)
-        self.backup_count_spin.setValue(3)
+        self.backup_count_spin.setValue(backup_count_val)
         backup_layout.addRow(t["backup_count"], self.backup_count_spin)
         
         self.auto_backup_check = QCheckBox(t["auto_backup"])
-        self.auto_backup_check.setChecked(True)
+        self.auto_backup_check.setChecked(auto_backup_val)
         backup_layout.addRow(self.auto_backup_check)
         
         layout.addWidget(backup_group)
@@ -786,7 +885,7 @@ class SettingsDialog(QDialog):
         tracking_layout = QFormLayout(tracking_group)
         
         self.track_processes_check = QCheckBox(t["track_processes"])
-        self.track_processes_check.setChecked(True)
+        self.track_processes_check.setChecked(track_processes_val)
         tracking_layout.addRow(self.track_processes_check)
         
         layout.addWidget(tracking_group)
@@ -807,14 +906,38 @@ class SettingsDialog(QDialog):
         layout.addLayout(button_layout)
     
     def _on_save(self) -> None:
-        """Save settings and close dialog."""
-        # Save language preference
-        language_code = self.language_combo.currentData()
-        
-        # TODO: Save to config file or database
-        # For now, store in parent window if available
-        if hasattr(self.parent(), 'current_language'):
-            self.parent().current_language = language_code
+        """Save settings to DB and close dialog."""
+        # Save all 5 settings via set_setting
+        try:
+            from core.database import get_database
+            db = get_database()
+            
+            language_code = self.language_combo.currentData()
+            afk_threshold_str = str(self.afk_threshold_spin.value())
+            backup_count_str = str(self.backup_count_spin.value())
+            auto_backup_str = "1" if self.auto_backup_check.isChecked() else "0"
+            track_processes_str = "1" if self.track_processes_check.isChecked() else "0"
+            
+            db.set_setting("language", language_code)
+            db.set_setting("afk_threshold", afk_threshold_str)
+            db.set_setting("backup_count", backup_count_str)
+            db.set_setting("auto_backup", auto_backup_str)
+            db.set_setting("track_processes", track_processes_str)
+            
+            # Update parent window's current_language and tracker AFK threshold if available
+            if hasattr(self.parent(), 'current_language'):
+                self.parent().current_language = language_code
+            if hasattr(self.parent(), 'tracker') and self.parent().tracker is not None:
+                try:
+                    afk_min = float(afk_threshold_str)
+                    self.parent().tracker._afk_threshold_sec = afk_min * 60.0
+                except (ValueError, AttributeError):
+                    pass
+            
+        except Exception as e:
+            # Log error but still close dialog with in-memory values
+            import logging
+            logging.getLogger(__name__).error(f"Failed to save settings to DB: {e}")
         
         self.accept()
     

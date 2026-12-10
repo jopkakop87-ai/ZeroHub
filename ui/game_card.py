@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QFontMetrics
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QFontMetrics, QImage
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget, QSizePolicy
 )
@@ -18,6 +18,7 @@ class GameCard(QFrame):
 
     clicked = Signal(int)  # game_id — emitted when user clicks "Play" or opens context menu actions
     deleted = Signal(int)  # game_id — emitted after successful deletion so main window can refresh grid
+    edit_requested = Signal(int)  # game_id — emitted when user clicks "Edit" in context menu
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -78,7 +79,8 @@ class GameCard(QFrame):
         header_layout.setContentsMargins(0, 0, 0, 0)
         
         # Cover/icon display (centered, large size — will be scaled appropriately)
-        self.icon_label.setAlignment(Qt.AlignCenter | Qt.AlignVCenter)
+        self.icon_label.setFixedSize(220, 180)
+        self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         
         header_layout.addWidget(self.icon_label, 1)
 
@@ -220,17 +222,72 @@ class GameCard(QFrame):
         else:
             self.icon_label.setText("")
             self.icon_label.setStyleSheet("")
-            # Scale to fill the entire header area (220x180) edge-to-edge
-            scaled_pixmap = pixmap.scaled(
-                220, 180,
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            # Center-crop to exactly 220x180 so the cover fills the whole header
-            x = (scaled_pixmap.width() - 220) // 2
-            y = (scaled_pixmap.height() - 180) // 2
-            scaled_pixmap = scaled_pixmap.copy(x, y, 220, 180)
+            
+            # Check if this is a custom cover (cover_blob present)
+            has_custom_cover = cover_blob and len(cover_blob) > 0
+            
+            if has_custom_cover:
+                # Custom cover: fill entire header area (220x180) with center-crop
+                scaled_pixmap = pixmap.scaled(
+                    220, 180,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                # Center-crop to exactly 220x180 so the cover fills the whole header
+                x = (scaled_pixmap.width() - 220) // 2
+                y = (scaled_pixmap.height() - 180) // 2
+                scaled_pixmap = scaled_pixmap.copy(x, y, 220, 180)
+            else:
+                # No custom cover: trim transparent padding, then scale exe icon to 72x72
+                trimmed_pixmap = self._trim_transparent(pixmap)
+                scaled_pixmap = trimmed_pixmap.scaled(
+                    72, 72,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            
             self.icon_label.setPixmap(scaled_pixmap)
+
+    def _trim_transparent(self, pixmap: QPixmap, alpha_threshold: int = 10) -> QPixmap:
+        """Trim empty transparent borders from a pixmap.
+        
+        Finds the bounding box of pixels with alpha > alpha_threshold and crops
+        to that box, so small icons on large transparent canvases are cropped
+        and can be scaled up to fill the target area.
+        """
+        image = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        if image.isNull():
+            return pixmap
+
+        width = image.width()
+        height = image.height()
+
+        min_x, min_y = width, height
+        max_x, max_y = -1, -1
+
+        for y in range(height):
+            for x in range(width):
+                alpha = (image.pixel(x, y) >> 24) & 0xFF
+                if alpha > alpha_threshold:
+                    if x < min_x:
+                        min_x = x
+                    if x > max_x:
+                        max_x = x
+                    if y < min_y:
+                        min_y = y
+                    if y > max_y:
+                        max_y = y
+
+        # No opaque pixels found — return original
+        if max_x < 0 or max_y < 0:
+            return pixmap
+
+        # Already fully opaque bounding box — return original
+        if min_x == 0 and min_y == 0 and max_x == width - 1 and max_y == height - 1:
+            return pixmap
+
+        cropped = image.copy(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+        return QPixmap.fromImage(cropped)
 
     def update_stats(self, total_seconds: float, last_played_iso: str | None = None) -> None:
         """Update playtime and last played display."""
@@ -289,8 +346,8 @@ class GameCard(QFrame):
             QMenu::item:selected { background-color: #3d425a; }
         """)
         
-        # Edit action (TODO: implement later if needed) - use QAction from QtGui instead of QtWidgets
-        edit_action = menu.addAction(self._t()["edit_action"], lambda: print(f"Edit game ID: {self.game_id}"))  # Placeholder for now
+        # Edit action — emit edit_requested so main window opens edit dialog
+        edit_action = menu.addAction(self._t()["edit_action"], self._on_edit_clicked)
         
         # Delete action — call main window handler to remove from DB + refresh grid
         delete_action = menu.addAction(self._t()["delete_action"], self._on_delete_clicked)
@@ -300,6 +357,10 @@ class GameCard(QFrame):
         
         pos = self.menu_button.mapToGlobal(QPoint(0, 24))  # Position below the button
         menu.exec(pos)
+
+    def _on_edit_clicked(self) -> None:
+        """Handle edit action — emit signal so main window opens edit dialog."""
+        self.edit_requested.emit(self.game_id)
 
     def _on_delete_clicked(self) -> None:
         """Handle delete action — remove game from database and refresh UI."""
